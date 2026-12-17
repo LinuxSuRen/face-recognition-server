@@ -8,12 +8,14 @@ web/dist/
 internal/httpui/dist/*
 !internal/httpui/dist/index.html
 
-# Runtime data and models (downloaded via scripts/download-models)
-data/
-models/
+# Runtime data and models (downloaded via scripts/download-models). Anchored to
+# the repository root so nested Go packages such as internal/models stay tracked.
+/data/
+/models/
 
 # Local third-party artifacts (onnxruntime archive for CGO builds)
 third_party/
+/onnxruntime-lib/
 
 # Node
 web/node_modules/

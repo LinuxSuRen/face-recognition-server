@@ -40,8 +40,10 @@ web-install:
 web-build:
 	cd $(WEB_DIR) && pnpm build
 
+# the server also auto-downloads on first boot; this target stays for
+# pre-warming and air-gapped hosts (Windows: scripts/download-models.ps1)
 models:
-	pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/download-models.ps1 -OutputDir $(MODELS_DIR)
+	./scripts/download-models.sh $(MODELS_DIR)
 
 clean:
 	rm -rf bin $(WEB_DIR)/dist

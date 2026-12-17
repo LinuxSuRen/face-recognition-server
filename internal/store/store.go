@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -87,6 +89,9 @@ type Store struct {
 
 // Open opens (creating if needed) the database file.
 func Open(path string) (*Store, error) {
+	if err := ensureParentDir(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s: %w", path, err)
@@ -96,9 +101,31 @@ func Open(path string) (*Store, error) {
 	store := &Store{db: db}
 	if err := store.migrate(); err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("migrating database %s: %w", path, err)
 	}
 	return store, nil
+}
+
+// ensureParentDir creates the directory holding the database file. SQLite
+// reports SQLITE_CANTOPEN (14) instead of creating missing parent directories,
+// which used to break a fresh checkout that boots with the default
+// data/faces.sqlite3 path.
+func ensureParentDir(path string) error {
+	// In-memory and URI DSNs carry no filesystem path to prepare.
+	if path == "" || strings.HasPrefix(path, ":") || strings.HasPrefix(path, "file:") {
+		return nil
+	}
+	if index := strings.IndexAny(path, "?#"); index >= 0 {
+		path = path[:index]
+	}
+	dir := filepath.Dir(path)
+	if dir == "." || dir == string(filepath.Separator) {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating database directory %s: %w", dir, err)
+	}
+	return nil
 }
 
 // Close releases the database.
@@ -198,7 +225,8 @@ CREATE TABLE IF NOT EXISTS guard_events (
 );
 `)
 	if err != nil {
-		return fmt.Errorf("migrating database: %w", err)
+		// Open adds the database path; keeping this bare avoids duplication.
+		return err
 	}
 	return nil
 }

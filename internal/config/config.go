@@ -2,8 +2,6 @@
 package config
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"os"
 	"strconv"
 
@@ -19,6 +17,9 @@ type Config struct {
 	DBPath string
 	// ModelsDir holds the YuNet / SFace ONNX files.
 	ModelsDir string
+	// ModelsAutoDownload fetches missing ONNX models on boot instead of
+	// degrading to the models_missing engine state.
+	ModelsAutoDownload bool
 	// KnownThreshold is the cosine similarity above which a face matches an
 	// employee (OpenCV SFace convention: 0.36 cosine is a solid match).
 	KnownThreshold float64
@@ -34,12 +35,13 @@ type Config struct {
 // the default wins and the misconfiguration is visible in /healthz.
 func Load() Config {
 	return Config{
-		Addr:             envString("FACE_RECOGNITION_ADDR", ":8080"),
-		DBPath:           envString("FACE_RECOGNITION_DB", "data/faces.sqlite3"),
-		ModelsDir:        envString("FACE_RECOGNITION_MODELS", "models"),
-		KnownThreshold:   envFloat("FACE_RECOGNITION_KNOWN_THRESHOLD", 0.45),
-		UnknownThreshold: envFloat("FACE_RECOGNITION_UNKNOWN_THRESHOLD", 0.35),
-		MaxImageBytes:    int64(envFloat("FACE_RECOGNITION_MAX_IMAGE_MB", 10) * 1024 * 1024),
+		Addr:               envString("FACE_RECOGNITION_ADDR", ":8080"),
+		DBPath:             envString("FACE_RECOGNITION_DB", "data/faces.sqlite3"),
+		ModelsDir:          envString("FACE_RECOGNITION_MODELS", "models"),
+		ModelsAutoDownload: envString("FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD", "enabled") != "disabled",
+		KnownThreshold:     envFloat("FACE_RECOGNITION_KNOWN_THRESHOLD", 0.45),
+		UnknownThreshold:   envFloat("FACE_RECOGNITION_UNKNOWN_THRESHOLD", 0.35),
+		MaxImageBytes:      int64(envFloat("FACE_RECOGNITION_MAX_IMAGE_MB", 10) * 1024 * 1024),
 	}
 }
 
@@ -65,17 +67,11 @@ func LoadAuthEnabled() bool {
 	return envString("FACE_RECOGNITION_AUTH", "enabled") != "disabled"
 }
 
-// LoadAdminPassword returns the bootstrap admin password: the
-// FACE_RECOGNITION_ADMIN_PASSWORD value or a random one printed to logs.
-func LoadAdminPassword() string {
-	if password := os.Getenv("FACE_RECOGNITION_ADMIN_PASSWORD"); password != "" {
-		return password
-	}
-	buffer := make([]byte, 9)
-	if _, err := rand.Read(buffer); err != nil {
-		return "change-me"
-	}
-	return hex.EncodeToString(buffer)
+// AdminPasswordOverride returns the operator-supplied bootstrap password, or
+// "" when none is configured. Callers generate a random password in that case
+// instead of falling back to a shared default.
+func AdminPasswordOverride() string {
+	return os.Getenv("FACE_RECOGNITION_ADMIN_PASSWORD")
 }
 
 // LoadOIDC reads the federated login configuration (any standards

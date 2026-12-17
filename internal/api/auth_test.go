@@ -25,11 +25,14 @@ type authHarness struct {
 	handler http.Handler
 	store   *store.Store
 	cookie  string
+	// dbPath is where the bootstrap credential file is expected.
+	dbPath string
 }
 
 func newAuthHarness(t *testing.T, engines ...engine.Engine) *authHarness {
 	t.Helper()
-	faceStore, err := store.Open(filepath.Join(t.TempDir(), "auth.sqlite3"))
+	dir := t.TempDir()
+	faceStore, err := store.Open(filepath.Join(dir, "auth.sqlite3"))
 	if err != nil {
 		t.Fatalf("opening store: %v", err)
 	}
@@ -38,8 +41,11 @@ func newAuthHarness(t *testing.T, engines ...engine.Engine) *authHarness {
 	if _, err := faceStore.CreateUser(t.Context(), "admin", "管理员", hash, auth.AdminRole, true); err != nil {
 		t.Fatalf("creating admin: %v", err)
 	}
+	cfg := config.Load()
+	// the credential file lives beside the database path from the config
+	cfg.DBPath = filepath.Join(dir, "data", "faces.sqlite3")
 	deps := Deps{
-		Config:      config.Load(),
+		Config:      cfg,
 		Logger:      slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 		Store:       faceStore,
 		AuthEnabled: true,
@@ -47,7 +53,7 @@ func newAuthHarness(t *testing.T, engines ...engine.Engine) *authHarness {
 	if len(engines) > 0 {
 		deps.Engine = engines[0]
 	}
-	return &authHarness{handler: NewRouter(deps), store: faceStore}
+	return &authHarness{handler: NewRouter(deps), store: faceStore, dbPath: cfg.DBPath}
 }
 
 // TestFaceLoginFlow binds a face to the admin account and logs in with it.
