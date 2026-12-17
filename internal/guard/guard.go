@@ -1,0 +1,641 @@
+// Package guard implements the local screen guard: it watches one camera,
+// recognizes the faces in the newest analyzed frame, and locks the desktop
+// through the platform's own lock command when an unknown person stays in
+// front of it.
+//
+// The guard deliberately errs on the safe side. Only an unknown-only frame
+// can arm it, the streak must last LockAfter, and a cooldown prevents lock
+// spam. Every lock is recorded as an event with the frame snapshot, so an
+// admin can audit why the screen locked.
+package guard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
+	"github.com/LinuxSuRen/face-recognition-server/internal/store"
+)
+
+// Defaults for the guard configuration.
+const (
+	// DefaultSource is the first V4L2 camera on Linux.
+	DefaultSource = "/dev/video0"
+	// DefaultLockAfterSeconds is how long an unknown-only frame must persist
+	// before the screen locks.
+	DefaultLockAfterSeconds = 3
+	// DefaultCooldownSeconds prevents lock spam while a stranger stays.
+	DefaultCooldownSeconds = 30
+	// DefaultAnalysisEvery paces recognition; the guard always analyzes the
+	// newest frame, so a slow engine never builds a backlog.
+	DefaultAnalysisEvery = 700 * time.Millisecond
+	// maxAuditImage bounds the frame snapshot stored with one event; 200
+	// events × 512 KiB keeps the audit trail under ~100 MiB even in the
+	// worst case.
+	maxAuditImage = 512 << 10
+)
+
+// Setting keys persisted in the system_settings table.
+const (
+	SettingEnabled   = "guard_enabled"
+	SettingSource    = "guard_source"
+	SettingLockAfter = "guard_lock_after_seconds"
+	SettingCooldown  = "guard_cooldown_seconds"
+)
+
+// Settings are the persisted guard preferences.
+type Settings struct {
+	Enabled          bool   `json:"enabled"`
+	Source           string `json:"source"`
+	LockAfterSeconds int    `json:"lock_after_seconds"`
+	CooldownSeconds  int    `json:"cooldown_seconds"`
+}
+
+// DefaultSettings returns the defaults used before anything is configured.
+func DefaultSettings() Settings {
+	return Settings{
+		Source:           DefaultSource,
+		LockAfterSeconds: DefaultLockAfterSeconds,
+		CooldownSeconds:  DefaultCooldownSeconds,
+	}
+}
+
+// withDefaults fills unset fields so partial configuration stays usable.
+func (s Settings) withDefaults() Settings {
+	defaults := DefaultSettings()
+	if strings.TrimSpace(s.Source) == "" {
+		s.Source = defaults.Source
+	} else {
+		s.Source = strings.TrimSpace(s.Source)
+	}
+	if s.LockAfterSeconds <= 0 {
+		s.LockAfterSeconds = defaults.LockAfterSeconds
+	}
+	if s.CooldownSeconds <= 0 {
+		s.CooldownSeconds = defaults.CooldownSeconds
+	}
+	return s
+}
+
+// Validate rejects unusable configuration with user-facing copy. It also
+// checks the video source eagerly, so "the picture path is wrong" or
+// "ffmpeg is missing" surfaces when saving the settings instead of silently
+// leaving the guard dead.
+func (s Settings) Validate() error {
+	normalized := s.withDefaults()
+	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
+		return errors.New("触发延迟需在 1-60 秒之间")
+	}
+	if normalized.CooldownSeconds < 5 || normalized.CooldownSeconds > 3600 {
+		return errors.New("冷却时间需在 5-3600 秒之间")
+	}
+	_, err := DefaultSourceFactory(normalized.Source)
+	return err
+}
+
+// lockAfter is the configured delay as a duration.
+func (s Settings) lockAfter() time.Duration {
+	return time.Duration(s.LockAfterSeconds) * time.Second
+}
+
+// cooldown is the configured cooldown as a duration.
+func (s Settings) cooldown() time.Duration {
+	return time.Duration(s.CooldownSeconds) * time.Second
+}
+
+// Event is one auditable guard occurrence ("lock" or "lock_failed").
+type Event struct {
+	Kind           string
+	Reason         string
+	KnownCount     int
+	UnknownCount   int
+	BestSimilarity float64
+	Image          []byte
+	ImageMimeType  string
+}
+
+// EventRecorder persists one guard event; nil disables auditing.
+type EventRecorder func(ctx context.Context, event Event) error
+
+// Options configures a Manager.
+type Options struct {
+	Logger        *slog.Logger
+	Settings      Settings
+	Analyzer      Analyzer
+	Locker        screenlock.Locker
+	RecordEvent   EventRecorder
+	AnalysisEvery time.Duration
+	// NewSource overrides the source factory (tests).
+	NewSource SourceFactory
+	// Now overrides the clock (tests).
+	Now func() time.Time
+}
+
+// Manager owns the optional guard lifecycle and its latest state.
+type Manager struct {
+	logger        *slog.Logger
+	analyzer      Analyzer
+	locker        screenlock.Locker
+	recordEvent   EventRecorder
+	sourceFactory SourceFactory
+	analysisEvery time.Duration
+	now           func() time.Time
+
+	mu       sync.Mutex
+	settings Settings
+	run      *run
+}
+
+// New creates a guard manager. Nothing is started until Start/Configure.
+func New(opts Options) *Manager {
+	manager := &Manager{
+		logger:        opts.Logger,
+		analyzer:      opts.Analyzer,
+		locker:        opts.Locker,
+		recordEvent:   opts.RecordEvent,
+		sourceFactory: opts.NewSource,
+		analysisEvery: opts.AnalysisEvery,
+		now:           opts.Now,
+		settings:      opts.Settings.withDefaults(),
+	}
+	if manager.analysisEvery <= 0 {
+		manager.analysisEvery = DefaultAnalysisEvery
+	}
+	if manager.now == nil {
+		manager.now = time.Now
+	}
+	return manager
+}
+
+// Settings returns the current configuration.
+func (m *Manager) Settings() Settings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settings
+}
+
+// Normalized returns the settings with defaults filled in.
+func (s Settings) Normalized() Settings { return s.withDefaults() }
+
+// Check reports why the guard would refuse to run with these settings. It is
+// used before persisting configuration so a missing engine or lock mechanism
+// surfaces as a friendly error instead of a silently dead guard.
+func (m *Manager) Check(settings Settings) error {
+	if !settings.Enabled {
+		return nil
+	}
+	if m.analyzer == nil {
+		return errors.New("识别引擎未加载，无法启用屏幕守护")
+	}
+	if m.locker == nil {
+		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
+	}
+	return settings.Normalized().Validate()
+}
+
+// Configure applies new settings. A disabled guard stops; a source change
+// restarts the running stream; the rest applies to the next decision.
+func (m *Manager) Configure(settings Settings) error {
+	normalized := settings.withDefaults()
+	if err := normalized.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	previous := m.settings
+	m.settings = normalized
+	running := m.run != nil
+	m.mu.Unlock()
+
+	if !normalized.Enabled {
+		m.Stop()
+		return nil
+	}
+	if running && previous.Source != normalized.Source {
+		m.Stop()
+	}
+	return m.Start()
+}
+
+// Start begins guarding if it is configured, enabled and has an engine.
+func (m *Manager) Start() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.run != nil {
+		return nil
+	}
+	settings := m.settings
+	if !settings.Enabled {
+		return errors.New("屏幕守护未启用")
+	}
+	if m.analyzer == nil {
+		return errors.New("识别引擎未加载，无法启用屏幕守护")
+	}
+	if m.locker == nil {
+		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
+	}
+	if _, err := m.newSourceFactory(settings.Source); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	instance := &run{
+		manager: m,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		detail:  "正在启动摄像头…",
+	}
+	m.run = instance
+	instance.start(ctx)
+	return nil
+}
+
+// Stop stops a running guard; safe to call when stopped.
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	instance := m.run
+	m.run = nil
+	m.mu.Unlock()
+	if instance == nil {
+		return
+	}
+	instance.cancel()
+	<-instance.done
+}
+
+// Close stops the guard (alias for shutdown wiring).
+func (m *Manager) Close() { m.Stop() }
+
+// newSourceFactory resolves the factory for a source spec.
+func (m *Manager) newSourceFactory(spec string) (SourceFactory, error) {
+	if m.sourceFactory != nil {
+		return m.sourceFactory, nil
+	}
+	return DefaultSourceFactory(spec)
+}
+
+// ManualLock locks the screen right now (the "test lock" button) and records
+// an audit event, so the mechanism can be verified without waiting for an
+// unknown person to show up.
+func (m *Manager) ManualLock(ctx context.Context) error {
+	if m.locker == nil {
+		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
+	}
+	reason := "manual_test"
+	if err := m.locker.Lock(ctx); err != nil {
+		m.record(Event{Kind: "lock_failed", Reason: reason})
+		return err
+	}
+	frame, _ := m.LatestFrame()
+	m.record(Event{Kind: "lock", Reason: reason, Image: frame, ImageMimeType: "image/jpeg"})
+	if m.logger != nil {
+		m.logger.Info("[guard] manual lock requested")
+	}
+	return nil
+}
+
+// LatestFrame returns the newest analyzed-or-pending camera frame.
+func (m *Manager) LatestFrame() ([]byte, bool) {
+	m.mu.Lock()
+	instance := m.run
+	m.mu.Unlock()
+	if instance == nil {
+		return nil, false
+	}
+	instance.mu.Lock()
+	defer instance.mu.Unlock()
+	if instance.latestJPEG == nil {
+		return nil, false
+	}
+	frame := make([]byte, len(instance.latestJPEG))
+	copy(frame, instance.latestJPEG)
+	return frame, true
+}
+
+// Status is the UI projection of the guard state.
+type Status struct {
+	Settings
+	Running        bool       `json:"running"`
+	Ready          bool       `json:"ready"`
+	Locker         string     `json:"locker"`
+	Detail         string     `json:"detail"`
+	Faces          []FaceInfo `json:"faces"`
+	KnownFaces     int        `json:"known_faces"`
+	UnknownFaces   int        `json:"unknown_faces"`
+	UnusableFaces  int        `json:"unusable_faces"`
+	Triggering     bool       `json:"triggering"`
+	UnknownSince   string     `json:"unknown_since,omitempty"`
+	LastFrameAt    string     `json:"last_frame_at,omitempty"`
+	LastAnalysisAt string     `json:"last_analysis_at,omitempty"`
+	LastLockAt     string     `json:"last_lock_at,omitempty"`
+	LastLockReason string     `json:"last_lock_reason,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+	HasFrame       bool       `json:"has_frame"`
+}
+
+// Status returns a consistent snapshot.
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	settings := m.settings
+	instance := m.run
+	m.mu.Unlock()
+
+	status := Status{Settings: settings, Faces: []FaceInfo{}}
+	if m.locker != nil {
+		status.Locker = m.locker.Describe()
+	}
+	if instance == nil {
+		if settings.Enabled {
+			status.Detail = "已启用但未在运行：请重新保存设置以重启守护，或查看服务日志"
+		} else {
+			status.Detail = "屏幕守护未启用"
+		}
+		return status
+	}
+	instance.mu.Lock()
+	defer instance.mu.Unlock()
+	status.Running = true
+	status.HasFrame = instance.latestJPEG != nil
+	status.Ready = status.HasFrame && !instance.lastAnalysisAt.IsZero()
+	status.Detail = instance.detail
+	if instance.verdict.Faces != nil {
+		status.Faces = instance.verdict.Faces
+	}
+	status.KnownFaces = instance.verdict.Known
+	status.UnknownFaces = instance.verdict.Unknown
+	status.UnusableFaces = instance.verdict.Unusable
+	status.Triggering = instance.armed
+	status.UnknownSince = formatTime(instance.unknownSince)
+	status.LastFrameAt = formatTime(instance.lastFrameAt)
+	status.LastAnalysisAt = formatTime(instance.lastAnalysisAt)
+	status.LastLockAt = formatTime(instance.lastLockAt)
+	status.LastLockReason = instance.lastLockReason
+	status.LastError = instance.lastError
+	return status
+}
+
+// LoadSettings reads the persisted guard configuration with defaults.
+func LoadSettings(ctx context.Context, st *store.Store) Settings {
+	settings := DefaultSettings()
+	settings.Enabled = st.GetSettingBool(ctx, SettingEnabled, settings.Enabled)
+	settings.Source = st.GetSettingString(ctx, SettingSource, settings.Source)
+	settings.LockAfterSeconds = int(st.GetSettingFloat(ctx, SettingLockAfter,
+		float64(settings.LockAfterSeconds)))
+	settings.CooldownSeconds = int(st.GetSettingFloat(ctx, SettingCooldown,
+		float64(settings.CooldownSeconds)))
+	return settings.withDefaults()
+}
+
+// SaveSettings persists the guard configuration.
+func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
+	return st.UpdateSettings(ctx, store.Settings{
+		SettingEnabled:   settings.Enabled,
+		SettingSource:    settings.Source,
+		SettingLockAfter: float64(settings.LockAfterSeconds),
+		SettingCooldown:  float64(settings.CooldownSeconds),
+	})
+}
+
+// record persists one audit event with the snapshot, tolerating a nil sink.
+func (m *Manager) record(event Event) {
+	if m.recordEvent == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if len(event.Image) > maxAuditImage {
+		event.Image = nil
+		event.ImageMimeType = ""
+	}
+	if err := m.recordEvent(ctx, event); err != nil && m.logger != nil {
+		m.logger.Warn("[guard] recording event failed", "error", err)
+	}
+}
+
+// run is one live guard stream.
+type run struct {
+	manager *Manager
+	cancel  context.CancelFunc
+	done    chan struct{}
+	wg      sync.WaitGroup
+
+	mu             sync.Mutex
+	detail         string
+	latestJPEG     []byte
+	seq            uint64
+	analyzedSeq    uint64
+	verdict        Verdict
+	armed          bool
+	lastFrameAt    time.Time
+	lastAnalysisAt time.Time
+	unknownSince   time.Time
+	lastLockAt     time.Time
+	lastLockReason string
+	lastError      string
+	tracker        tracker
+}
+
+// start launches the reader and analysis loops.
+func (r *run) start(ctx context.Context) {
+	r.wg.Add(2)
+	go func() {
+		defer r.wg.Done()
+		r.readerLoop(ctx)
+	}()
+	go func() {
+		defer r.wg.Done()
+		r.analysisLoop(ctx)
+	}()
+	go func() {
+		r.wg.Wait()
+		close(r.done)
+	}()
+}
+
+// setDetail updates the human readable stream state.
+func (r *run) setDetail(detail string) {
+	r.mu.Lock()
+	r.detail = detail
+	r.mu.Unlock()
+}
+
+// setError records a failure for the UI without hiding the stream state.
+func (r *run) setError(message string) {
+	r.mu.Lock()
+	r.lastError = message
+	r.mu.Unlock()
+}
+
+// readerLoop keeps the newest frame coming, reconnecting forever: a camera
+// unplugged and plugged back must not silently disable the guard.
+func (r *run) readerLoop(ctx context.Context) {
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		factory, err := r.manager.newSourceFactoryChecked()
+		if err != nil {
+			r.setDetail("视频源不可用：" + err.Error())
+			if !sleepBackoff(ctx, attempt) {
+				return
+			}
+			attempt++
+			continue
+		}
+		source, err := factory(ctx)
+		if err != nil {
+			r.setDetail("摄像头不可用：" + err.Error())
+			if !sleepBackoff(ctx, attempt) {
+				return
+			}
+			attempt++
+			continue
+		}
+		r.setDetail("摄像头已连接，正在等待画面")
+		for frame := range source.Frames() {
+			now := r.manager.now()
+			r.mu.Lock()
+			r.latestJPEG = frame
+			r.seq++
+			r.lastFrameAt = now
+			r.mu.Unlock()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		detail := "摄像头取流中断，正在重连"
+		if tail := strings.TrimSpace(source.StderrTail()); tail != "" {
+			detail += "：" + firstLine(tail)
+		}
+		r.setDetail(detail)
+		if !sleepBackoff(ctx, attempt) {
+			return
+		}
+		attempt++
+	}
+}
+
+// newSourceFactoryChecked resolves the factory once per reconnect attempt.
+func (m *Manager) newSourceFactoryChecked() (SourceFactory, error) {
+	m.mu.Lock()
+	settings := m.settings
+	factory := m.sourceFactory
+	m.mu.Unlock()
+	if factory != nil {
+		return factory, nil
+	}
+	return DefaultSourceFactory(settings.Source)
+}
+
+// analysisLoop analyzes the newest frame at a fixed pace.
+func (r *run) analysisLoop(ctx context.Context) {
+	ticker := time.NewTicker(r.manager.analysisEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.analyzeOnce(ctx)
+		}
+	}
+}
+
+// analyzeOnce runs one recognition cycle and locks when the streak matured.
+func (r *run) analyzeOnce(ctx context.Context) {
+	r.mu.Lock()
+	if r.latestJPEG == nil || r.analyzedSeq == r.seq {
+		r.mu.Unlock()
+		return
+	}
+	frame := r.latestJPEG
+	seq := r.seq
+	r.mu.Unlock()
+
+	img, err := engine.DecodeImage(frame)
+	if err != nil {
+		r.setError("画面解码失败：" + err.Error())
+		return
+	}
+	verdict, err := r.manager.analyzer(ctx, img)
+	if err != nil {
+		r.setError("识别失败：" + err.Error())
+		return
+	}
+	settings := r.manager.Settings()
+	now := r.manager.now()
+	result := r.tracker.observe(verdict, now, settings.lockAfter(), settings.cooldown())
+
+	r.mu.Lock()
+	r.analyzedSeq = seq
+	r.verdict = verdict
+	r.lastAnalysisAt = now
+	r.armed = result.Armed
+	r.unknownSince = r.tracker.unknownSince
+	r.lastError = ""
+	r.detail = "守护中"
+	r.mu.Unlock()
+	if !result.Lock {
+		return
+	}
+
+	if locked, known := r.manager.locker.Locked(ctx); known && locked {
+		r.setDetail("屏幕已锁定，跳过本次锁屏")
+		return
+	}
+	bestSimilarity := verdict.BestUnknownSimilarity()
+	if err := r.manager.locker.Lock(ctx); err != nil {
+		r.setError("锁屏失败：" + err.Error())
+		r.manager.record(Event{
+			Kind: "lock_failed", Reason: "unknown_face",
+			KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
+			BestSimilarity: bestSimilarity,
+		})
+		return
+	}
+	r.mu.Lock()
+	r.lastLockAt = now
+	r.lastLockReason = "unknown_face"
+	r.detail = "检测到未录入人脸，已锁定屏幕"
+	r.mu.Unlock()
+	r.manager.record(Event{
+		Kind: "lock", Reason: "unknown_face",
+		KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
+		BestSimilarity: bestSimilarity,
+		Image:          frame, ImageMimeType: "image/jpeg",
+	})
+	if r.manager.logger != nil {
+		r.manager.logger.Info("[guard] screen locked",
+			"unknown_faces", verdict.Unknown, "best_similarity", bestSimilarity)
+	}
+}
+
+// sleepBackoff waits 1s, 2s, 4s … capped at 10s; false when canceled.
+func sleepBackoff(ctx context.Context, attempt int) bool {
+	if attempt > 4 {
+		attempt = 4
+	}
+	delay := time.Second << attempt
+	if delay > 10*time.Second {
+		delay = 10 * time.Second
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return true
+	}
+}
+
+// formatTime renders a timestamp for the UI, empty when unset.
+func formatTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339)
+}

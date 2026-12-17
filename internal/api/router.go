@@ -11,6 +11,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
 	"github.com/LinuxSuRen/face-recognition-server/internal/config"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/httpui"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -30,6 +31,9 @@ type Deps struct {
 	EngineError string
 	// RTSP is optional; a fresh manager is created when nil.
 	RTSP *rtsp.Manager
+	// Guard drives the optional local screen guard; a disabled manager is
+	// created when nil so the API surface stays uniform.
+	Guard *guard.Manager
 	// AuthEnabled gates browser-session auth on the management API; the
 	// external recognition endpoints always require bearer tokens.
 	AuthEnabled bool
@@ -56,6 +60,9 @@ func NewRouter(deps Deps) http.Handler {
 	if deps.RTSP == nil {
 		deps.RTSP = rtsp.NewManager(4)
 	}
+	if deps.Guard == nil {
+		deps.Guard = guard.New(guard.Options{Logger: deps.Logger, Settings: guard.DefaultSettings()})
+	}
 	authService := &auth.Service{Store: deps.Store}
 	if deps.SessionUser == nil {
 		deps.SessionUser = func(r *http.Request) *store.User {
@@ -80,6 +87,7 @@ func NewRouter(deps Deps) http.Handler {
 	mux.HandleFunc("GET /healthz", healthz(deps))
 	registerFacesRoutes(mux, faces)
 	registerRTSPRoutes(mux, deps.RTSP, faces)
+	registerGuardRoutes(mux, deps)
 	registerAuthRoutes(mux, deps)
 	mux.HandleFunc("/", spaHandler(deps))
 	return sessionAuth(deps, mux)
@@ -128,6 +136,7 @@ func isAdminOnlyPath(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/users") ||
 		strings.HasPrefix(path, "/api/v1/tokens") ||
 		strings.HasPrefix(path, "/api/v1/settings") ||
+		strings.HasPrefix(path, "/api/v1/guard") ||
 		strings.HasPrefix(path, "/api/v1/login-events")
 }
 

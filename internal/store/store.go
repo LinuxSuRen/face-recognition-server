@@ -185,6 +185,17 @@ CREATE TABLE IF NOT EXISTS system_settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS guard_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    known_count INTEGER NOT NULL DEFAULT 0,
+    unknown_count INTEGER NOT NULL DEFAULT 0,
+    best_similarity REAL NOT NULL DEFAULT 0,
+    image BLOB,
+    image_mime_type TEXT,
+    created_at TEXT NOT NULL
+);
 `)
 	if err != nil {
 		return fmt.Errorf("migrating database: %w", err)

@@ -120,16 +120,24 @@ const e2eAdminPassword = "e2e-admin-pass"
 
 func startServer(t *testing.T) *serverProcess {
 	t.Helper()
+	return startServerWithEnv(t)
+}
+
+// startServerWithEnv boots one server instance with extra environment
+// variables, e.g. a stand-in screen lock command.
+func startServerWithEnv(t *testing.T, extraEnv ...string) *serverProcess {
+	t.Helper()
 	port := freePort(t)
 	dir := t.TempDir()
 	command := exec.Command(serverBin)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
-	command.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		"FACE_RECOGNITION_ADDR=127.0.0.1:"+port,
 		"FACE_RECOGNITION_DB="+filepath.Join(dir, "faces.sqlite3"),
 		"FACE_RECOGNITION_ADMIN_PASSWORD="+e2eAdminPassword,
 	)
+	command.Env = append(env, extraEnv...)
 	if err := command.Start(); err != nil {
 		t.Fatalf("starting server: %v", err)
 	}
@@ -529,4 +537,141 @@ func waitForKnownFace(t *testing.T, server *serverProcess, path string, timeout 
 			}
 		}
 	}
+}
+
+// TestE2EScreenGuardLocksForUnknownFace drives the whole guard chain on a
+// camera-less machine: a still photo is replayed as the camera, the real
+// engine recognizes the stranger, and the stand-in lock command is invoked.
+func TestE2EScreenGuardLocksForUnknownFace(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "guard-locked")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	photo := writeSamplePhoto(t)
+
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration",
+		map[string]any{
+			"enabled":            true,
+			"source":             "image:" + photo,
+			"lock_after_seconds": 1,
+			"cooldown_seconds":   60,
+		})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard = %d: %v", status, payload)
+	}
+	if !waitForPath(t, marker, 30*time.Second) {
+		t.Fatalf("the guard never locked for an unknown face; status: %v", guardStatus(t, server))
+	}
+
+	status, page := getJSON(t, server, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	events, _ := page["data"].([]any)
+	if len(events) == 0 {
+		t.Fatalf("no guard event recorded: %v", page)
+	}
+	first, _ := events[0].(map[string]any)
+	if first["kind"] != "lock" || first["reason"] != "unknown_face" {
+		t.Fatalf("unexpected guard event: %v", first)
+	}
+	if first["unknown_count"].(float64) < 1 {
+		t.Fatalf("the event must report the unknown face: %v", first)
+	}
+
+	// disabling stops the stream and persists
+	status, _ = postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	if status != http.StatusOK {
+		t.Fatalf("disabling the guard = %d", status)
+	}
+	status, current := getJSON(t, server, "/api/v1/guard/status")
+	if status != http.StatusOK || current["running"] != false || current["enabled"] != false {
+		t.Fatalf("guard must be disabled after the update: %v", current)
+	}
+}
+
+// TestE2EScreenGuardTrustsAnEnrolledFace proves the guard stays quiet when
+// the enrolled owner is the only person in front of the camera.
+func TestE2EScreenGuardTrustsAnEnrolledFace(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "guard-locked")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	photo := writeSamplePhoto(t)
+
+	status, employee := postJSON(t, server, "POST", "/api/v1/faces/employees",
+		map[string]any{"employee_no": "E2E-GUARD", "name": "守护员工"})
+	if status != http.StatusCreated {
+		t.Fatalf("create employee = %d: %v", status, employee)
+	}
+	employeeID := int64(employee["id"].(float64))
+	if status, _ = postFile(t, server,
+		fmt.Sprintf("/api/v1/faces/employees/%d/samples", employeeID),
+		"file", sampleImg); status != http.StatusCreated {
+		t.Fatalf("sample upload = %d", status)
+	}
+
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration",
+		map[string]any{
+			"enabled":            true,
+			"source":             "image:" + photo,
+			"lock_after_seconds": 1,
+			"cooldown_seconds":   60,
+		})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard = %d: %v", status, payload)
+	}
+
+	// give the guard several analysis cycles; a known face must never arm it
+	time.Sleep(8 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the guard locked although the enrolled owner was in frame; status: %v",
+			guardStatus(t, server))
+	}
+	status, page := getJSON(t, server, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	if total, ok := page["total"].(float64); ok && total != 0 {
+		t.Fatalf("no guard events expected for a trusted face, got %v", page)
+	}
+}
+
+// writeSamplePhoto materializes the shared sample photo as a camera stand-in.
+func writeSamplePhoto(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "camera-still.jpg")
+	if err := os.WriteFile(path, sampleImg, 0o600); err != nil {
+		t.Fatalf("writing still photo: %v", err)
+	}
+	return path
+}
+
+// guardStatus fetches the guard state for failure messages.
+func guardStatus(t *testing.T, server *serverProcess) map[string]any {
+	t.Helper()
+	status, payload := getJSON(t, server, "/api/v1/guard/status")
+	if status != http.StatusOK {
+		return map[string]any{"http_status": status}
+	}
+	return payload
+}
+
+func getJSON(t *testing.T, server *serverProcess, path string) (int, map[string]any) {
+	t.Helper()
+	request, err := http.NewRequest("GET", server.baseURL+path, nil)
+	if err != nil {
+		t.Fatalf("building request: %v", err)
+	}
+	attachSession(request, server)
+	return doRequest(t, request)
+}
+
+// waitForPath reports whether path appeared within the timeout.
+func waitForPath(t *testing.T, path string, timeout time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false
 }

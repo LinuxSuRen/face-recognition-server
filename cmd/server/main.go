@@ -20,7 +20,10 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/config"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	_ "github.com/LinuxSuRen/face-recognition-server/internal/engine/onnxrt" // registers the CGO backend when built with cgo
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
+	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
+	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -59,6 +62,20 @@ func main() {
 	rtspManager := rtsp.NewManager(4)
 	defer rtspManager.StopAll()
 
+	// local screen guard: an optional background camera watcher that locks
+	// the desktop when an unknown person stays in front of the lens
+	guardManager := newGuardManager(logger, faceStore, faceEngine, cfg)
+	defer guardManager.Stop()
+	guardSettings := guardManager.Settings()
+	if guardSettings.Enabled {
+		if err := guardManager.Start(); err != nil {
+			logger.Warn("[server] screen guard failed to start", "reason", err.Error())
+		} else {
+			logger.Info("[server] screen guard started",
+				"source", guardSettings.Source, "locker", guardManager.Status().Locker)
+		}
+	}
+
 	// platform auth: bootstrap the admin account on first boot
 	authEnabled := config.LoadAuthEnabled()
 	if authEnabled {
@@ -84,6 +101,7 @@ func main() {
 			Engine:      faceEngine,
 			EngineError: engineReason,
 			RTSP:        rtspManager,
+			Guard:       guardManager,
 			AuthEnabled: authEnabled,
 			OIDC:        config.LoadOIDC(),
 		}),
@@ -121,6 +139,37 @@ func main() {
 		logger.Error("[server] graceful shutdown failed", "error", err)
 	}
 	logger.Info("[server] stopped")
+}
+
+// newGuardManager wires the screen guard to the face engine, the face
+// registry (audit trail) and the platform lock command.
+func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.Engine,
+	cfg config.Config) *guard.Manager {
+	locker, err := screenlock.Detect()
+	if err != nil {
+		logger.Warn("[server] screen lock mechanism unavailable", "reason", err.Error())
+	}
+	return guard.New(guard.Options{
+		Logger:   logger,
+		Settings: guard.LoadSettings(context.Background(), faces),
+		Analyzer: guard.NewFaceAnalyzer(faceEngine, faces, recognizer.Thresholds{
+			Known:   cfg.KnownThreshold,
+			Unknown: cfg.UnknownThreshold,
+		}),
+		Locker: locker,
+		RecordEvent: func(ctx context.Context, event guard.Event) error {
+			_, recordErr := faces.CreateGuardEvent(ctx, store.GuardEventInput{
+				Kind:           event.Kind,
+				Reason:         event.Reason,
+				KnownCount:     event.KnownCount,
+				UnknownCount:   event.UnknownCount,
+				BestSimilarity: event.BestSimilarity,
+				Image:          event.Image,
+				ImageMimeType:  event.ImageMimeType,
+			})
+			return recordErr
+		},
+	})
 }
 
 // classifyEngineError maps an engine startup failure to the stable reason

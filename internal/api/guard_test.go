@@ -1,0 +1,203 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LinuxSuRen/face-recognition-server/internal/config"
+	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
+	"github.com/LinuxSuRen/face-recognition-server/internal/store"
+)
+
+// testLocker counts lock requests instead of locking the test desktop.
+type testLocker struct {
+	mu    sync.Mutex
+	locks int
+}
+
+func (l *testLocker) Describe() string { return "test-locker" }
+
+func (l *testLocker) Lock(context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.locks++
+	return nil
+}
+
+func (l *testLocker) Locked(context.Context) (bool, bool) { return false, true }
+
+func (l *testLocker) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.locks
+}
+
+// guardTestServer boots the router with a real store and a guard whose camera
+// is a still picture, so recognition plumbing is exercised without a camera.
+func guardTestServer(t *testing.T) (http.Handler, *guard.Manager, *store.Store, *testLocker, string) {
+	t.Helper()
+	faces, err := store.Open(filepath.Join(t.TempDir(), "faces.sqlite3"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	t.Cleanup(func() { faces.Close() })
+
+	photo := filepath.Join(t.TempDir(), "still.png")
+	if err := os.WriteFile(photo, testImagePNG(t, 32), 0o600); err != nil {
+		t.Fatalf("writing still picture: %v", err)
+	}
+	locker := &testLocker{}
+	manager := guard.New(guard.Options{
+		Logger:   slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Settings: guard.DefaultSettings(),
+		Analyzer: func(context.Context, *engine.Image) (guard.Verdict, error) {
+			return guard.Verdict{}, nil
+		},
+		Locker: locker,
+		RecordEvent: func(ctx context.Context, event guard.Event) error {
+			_, err := faces.CreateGuardEvent(ctx, store.GuardEventInput{
+				Kind: event.Kind, Reason: event.Reason,
+				KnownCount: event.KnownCount, UnknownCount: event.UnknownCount,
+				BestSimilarity: event.BestSimilarity,
+				Image:          event.Image, ImageMimeType: event.ImageMimeType,
+			})
+			return err
+		},
+	})
+	t.Cleanup(manager.Stop)
+	handler := NewRouter(Deps{
+		Config:      config.Config{MaxImageBytes: 10 << 20},
+		Logger:      slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Store:       faces,
+		Guard:       manager,
+		AuthEnabled: false,
+	})
+	return handler, manager, faces, locker, photo
+}
+
+func TestGuardStatusAndConfiguration(t *testing.T) {
+	handler, manager, _, _, photo := guardTestServer(t)
+
+	recorder := doJSON(t, handler, http.MethodGet, "/api/v1/guard/status", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var status guard.Status
+	if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decoding status: %v", err)
+	}
+	if status.Running || status.Enabled {
+		t.Fatalf("a fresh guard must be disabled: %+v", status)
+	}
+	if status.Locker != "test-locker" {
+		t.Fatalf("locker = %q", status.Locker)
+	}
+
+	recorder = doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled": true, "source": "image:" + photo,
+		"lock_after_seconds": 2, "cooldown_seconds": 60,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("enable = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !manager.Settings().Enabled || manager.Settings().Source != "image:"+photo {
+		t.Fatalf("settings not applied: %+v", manager.Settings())
+	}
+	if !manager.Status().Running {
+		t.Fatalf("guard must be running after enabling")
+	}
+
+	// the still picture becomes a servable frame
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		recorder = doJSON(t, handler, http.MethodGet, "/api/v1/guard/frame", nil)
+		if recorder.Code == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("frame endpoint never served the camera picture: %d %s",
+				recorder.Code, recorder.Body.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if contentType := recorder.Header().Get("Content-Type"); contentType != "image/jpeg" {
+		t.Fatalf("frame content type = %q", contentType)
+	}
+
+	recorder = doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("disable = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.Status().Running {
+		t.Fatalf("guard must stop when disabled")
+	}
+}
+
+func TestGuardConfigurationValidation(t *testing.T) {
+	handler, _, _, _, _ := guardTestServer(t)
+	for _, body := range []map[string]any{
+		{"enabled": true, "source": "image:/no/such/picture.jpg"},
+		{"enabled": true, "lock_after_seconds": 0},
+		{"enabled": true, "cooldown_seconds": 1},
+		{"enabled": true, "source": ""},
+	} {
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body %v must be rejected with 422, got %d: %s",
+				body, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestGuardManualLockAndEvents(t *testing.T) {
+	handler, _, _, locker, _ := guardTestServer(t)
+
+	recorder := doJSON(t, handler, http.MethodPost, "/api/v1/guard/lock", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("manual lock = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if locker.count() != 1 {
+		t.Fatalf("locker calls = %d, want 1", locker.count())
+	}
+
+	recorder = doJSON(t, handler, http.MethodGet, "/api/v1/guard/events", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("events = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var page struct {
+		Data  []store.GuardEvent `json:"data"`
+		Total int                `json:"total"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decoding events: %v", err)
+	}
+	if page.Total != 1 || len(page.Data) != 1 {
+		t.Fatalf("unexpected events page: %+v", page)
+	}
+	if page.Data[0].Kind != "lock" || page.Data[0].Reason != "manual_test" {
+		t.Fatalf("unexpected event: %+v", page.Data[0])
+	}
+}
+
+func TestGuardRoutesRequireAdminWhenAuthIsOn(t *testing.T) {
+	_, _, faces, _, _ := guardTestServer(t)
+	// rebuild the router with auth enabled and no session cookie
+	router := NewRouter(Deps{
+		Config:      config.Config{MaxImageBytes: 10 << 20},
+		Logger:      slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Store:       faces,
+		AuthEnabled: true,
+	})
+	recorder := doJSON(t, router, http.MethodGet, "/api/v1/guard/status", nil)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("guard status without a session must be 401, got %d", recorder.Code)
+	}
+}
