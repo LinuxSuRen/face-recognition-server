@@ -38,6 +38,10 @@ images are stored with their 128-d normalized embeddings.
 - **RTSP enrollment**: the first qualified face requires a manual
   confirmation, then up to 5 samples are auto-collected with pose hints, a
   2-second minimum interval and similarity-based skipping.
+- **Screen guard** (屏幕守护): an optional background watch of one local
+  camera that **locks the desktop** when a face that is not enrolled stays
+  in front of it — with a trigger delay, a cooldown and an audited frame
+  snapshot per lock.
 - **External recognition API** with bearer tokens (scopes `verify`,
   `identify`, `enroll`) so other systems can add face login on top of this
   platform.
@@ -107,6 +111,75 @@ release in one go.
 > [onnxruntime_go](https://github.com/yalue/onnxruntime_go) (1.31.0 at the
 > time of writing). `ffmpeg` must be on `PATH` for RTSP features.
 
+## Screen guard (auto-lock on a stranger)
+
+屏幕守护 watches one local camera in the background and locks the desktop
+when someone who is **not enrolled** stays in front of it. Enroll first —
+faces under 我的人脸 (platform account) and 人员与人脸 (employee library)
+are both trusted.
+
+How a lock happens:
+
+- only an **unknown-only** frame can arm the guard: while an enrolled person
+  is visible nothing happens, so a colleague passing behind you does not
+  lock the screen;
+- the unknown face must persist for the configured delay (default 3 s);
+- after a lock the guard cools down (default 30 s), so a stranger staying in
+  front of the camera cannot spam the lock screen;
+- every trigger is recorded under 屏幕守护 → 锁屏记录 together with the
+  frame that caused it (the audit trail keeps the newest 200 events).
+
+Enable it under **系统管理 → 屏幕守护** (admin only); the settings are
+stored in the database, so they survive restarts:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| 视频源 | `/dev/video0` | V4L2 camera (`/dev/video0`, `v4l2:/dev/video2`) or `image:/path/photo.jpg` |
+| 触发延迟 | `3` s | how long an unknown face must persist before locking |
+| 冷却时间 | `30` s | silent period after a lock |
+
+Requirements and caveats:
+
+- The server must run **on the machine whose screen should lock**, inside the
+  desktop session (it inherits `DISPLAY` / `DBUS_SESSION_BUS_ADDRESS` from
+  there). Locking a different machine from a remote server is out of scope.
+- A real camera is pulled with `ffmpeg` (`-f v4l2`); install it
+  (`sudo apt install ffmpeg`). Without a camera, `image:/absolute/photo.jpg`
+  replays a still picture so the whole chain — recognition → verdict →
+  lock → audit — can be validated on a laptop. Pair it with a stand-in lock
+  command to avoid locking your own screen:
+
+  ```bash
+  FACE_RECOGNITION_LOCK_COMMAND="printf locked > /tmp/guard-locked" ./bin/server
+  # then enable 屏幕守护 with 视频源 = image:/tmp/stranger.jpg and watch
+  # /tmp/guard-locked appear ~3 s later
+  ```
+
+- Locking uses the platform's own mechanism: GNOME's screensaver D-Bus
+  (`gdbus … org.gnome.ScreenSaver.Lock`, also used to detect an already
+  locked screen), `loginctl lock-session`, `xdg-screensaver lock` on Linux,
+  `CGSession -suspend` on macOS and `LockWorkStation` on Windows.
+  `FACE_RECOGNITION_LOCK_COMMAND` overrides the detection with any command
+  that returns once the screen is locked (used by tests and non-GNOME
+  compositors such as sway/Hyprland).
+- The guard needs the recognition engine (models + onnxruntime); without it
+  enabling returns 识别引擎未加载 instead of silently doing nothing.
+
+Docker: the published image ships ffmpeg and the models, but a container
+cannot lock the host screen out of the box. Mount the session bus and the
+camera, for example
+
+```bash
+docker run -d -p 8080:8080 -v face-data:/app/data \
+  --device /dev/video0:/dev/video0 \
+  -v /run/user/1000/bus:/run/user/1000/bus \
+  -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  ghcr.io/linuxsuren/face-recognition-server:latest
+```
+
+and set `FACE_RECOGNITION_LOCK_COMMAND` when the container user does not
+match the desktop session.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -120,6 +193,7 @@ release in one go.
 | `FACE_RECOGNITION_MAX_IMAGE_MB` | `10` | upload size limit in MB |
 | `FACE_RECOGNITION_AUTH` | `enabled` | session auth for management endpoints; `disabled` is the single-user escape hatch |
 | `FACE_RECOGNITION_ADMIN_PASSWORD` | random, logged once | bootstrap admin password on first boot |
+| `FACE_RECOGNITION_LOCK_COMMAND` | platform default | shell command the screen guard runs to lock the screen (see Screen guard) |
 | `FACE_RECOGNITION_OIDC_ISSUER` | — | OIDC issuer URL (e.g. home-gate); enables SSO |
 | `FACE_RECOGNITION_OIDC_CLIENT_ID` | — | OIDC client id |
 | `FACE_RECOGNITION_OIDC_CLIENT_SECRET` | — | OIDC client secret |
@@ -158,6 +232,12 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/rtsp/sessions/{id}/events` | SSE: state + analyzed frames |
 | POST | `/api/v1/rtsp/sessions/{id}/confirm` | confirm the first enrollment face |
 | DELETE | `/api/v1/rtsp/sessions/{id}` | stop the session |
+| GET | `/api/v1/guard/status` | screen guard state, camera verdict, configuration (admin) |
+| PUT | `/api/v1/guard/configuration` | enable/disable, video source, delay, cooldown (admin) |
+| POST | `/api/v1/guard/lock` | lock the screen now — the test button (admin) |
+| GET | `/api/v1/guard/frame` | newest camera frame as JPEG (admin) |
+| GET | `/api/v1/guard/events` | paged lock audit trail (admin) |
+| GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
 
 The UI communicates the same contract in Chinese; backend errors carry
 stable English `detail` phrases that the frontend maps to friendly copy.
@@ -174,6 +254,10 @@ internal/recognizer   matching (max-template cosine) + enrollment selection
 internal/store        SQLite registry (employees + face_templates)
 internal/api          HTTP handlers, SSE, RTSP enrollment controller
 internal/rtsp         ffmpeg subprocess, latest-frame sessions, events
+internal/guard        local screen guard: camera source, verdict debounce,
+                      cooldown, audit events, admin status
+internal/screenlock   platform lock commands and already-locked probe
+internal/jpegstream   shared JPEG frame scanner for ffmpeg pipes
 web/                  Vue 3 + Vite UI, embedded into the binary
 ```
 
@@ -192,6 +276,11 @@ go test -tags e2e ./internal/e2e/ -v              # boots the real binary:
                             # employee/sample/recognize over HTTP plus an
                             # RTSP loop (ffmpeg serves the sample photo)
 ```
+
+The `TestE2EScreenGuard*` cases also boot the real binary: they replay a
+still photo as the guard camera and set
+`FACE_RECOGNITION_LOCK_COMMAND` to a marker command, so they need neither a
+camera nor a desktop session.
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs five lanes: formatting/vet/unit
 tests, the web build, the CGO build with real-model integration tests, the
