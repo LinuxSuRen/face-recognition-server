@@ -561,11 +561,23 @@ func TestE2EScreenGuardLocksForUnknownFace(t *testing.T) {
 		t.Fatalf("the guard never locked for an unknown face; status: %v", guardStatus(t, server))
 	}
 
-	status, page := getJSON(t, server, "/api/v1/guard/events")
-	if status != http.StatusOK {
-		t.Fatalf("guard events = %d", status)
+	// the lock command runs and the audit event is persisted right after it,
+	// so the marker and the event are ordered but not atomic: poll briefly
+	// instead of assuming the row is already visible
+	var events []any
+	var page map[string]any
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		status, page = getJSON(t, server, "/api/v1/guard/events")
+		if status != http.StatusOK {
+			t.Fatalf("guard events = %d", status)
+		}
+		events, _ = page["data"].([]any)
+		if len(events) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	events, _ := page["data"].([]any)
 	if len(events) == 0 {
 		t.Fatalf("no guard event recorded: %v", page)
 	}
