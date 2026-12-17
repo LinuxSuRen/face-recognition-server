@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,11 @@ func TestImageSourceReplaysTheStillPicture(t *testing.T) {
 }
 
 func TestDeviceSourceNeedsFFmpegAndAV4L2Path(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		// device sources are V4L2-only; other platforms reject the spec before
+		// the ffmpeg check ever runs, so this assertion is Linux-specific
+		t.Skip("device capture is Linux-only")
+	}
 	if _, err := DefaultSourceFactory("v4l2:/dev/video0"); err != nil {
 		// ffmpeg is absent on this host, which must surface as a friendly error
 		if !strings.Contains(err.Error(), "ffmpeg") {

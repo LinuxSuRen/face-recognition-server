@@ -142,6 +142,9 @@ export const guardApi = {
   status() {
     return request('/api/v1/guard/status')
   },
+  sources() {
+    return request('/api/v1/guard/sources')
+  },
   updateConfiguration(body) {
     return request('/api/v1/guard/configuration', {method: 'PUT', body: JSON.stringify(body)})
   },

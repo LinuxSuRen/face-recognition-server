@@ -18,12 +18,13 @@ const status = reactive({
   source: '',
   lock_after_seconds: 3,
   cooldown_seconds: 30,
+  trigger: 'unknown_face',
   known_faces: 0,
   unknown_faces: 0,
   unusable_faces: 0,
   faces: [],
   triggering: false,
-  unknown_since: '',
+  triggering_since: '',
   last_frame_at: '',
   last_analysis_at: '',
   last_lock_at: '',
@@ -31,7 +32,38 @@ const status = reactive({
   last_error: '',
   has_frame: false,
 })
-const form = reactive({enabled: false, source: '', lock_after_seconds: 3, cooldown_seconds: 30})
+const form = reactive({enabled: false, source: '', lock_after_seconds: 3, cooldown_seconds: 30, trigger: 'unknown_face'})
+// the camera list comes from the server (V4L2 discovery); a still-picture
+// self-test path or a hand-typed spec stays selectable as "自定义"
+const sources = ref([])
+const customSource = ref(false)
+const sourceChoices = computed(() => {
+  const choices = sources.value.slice()
+  if (form.source && !choices.some((option) => option.value === form.source)) {
+    choices.push({value: form.source, label: `当前配置：${form.source}`, kind: 'custom'})
+  }
+  return choices
+})
+const sourceSelection = computed({
+  get() {
+    return customSource.value ? '__custom__' : form.source
+  },
+  set(value) {
+    dirty.value = true
+    if (value === '__custom__') {
+      customSource.value = true
+      return
+    }
+    customSource.value = false
+    form.source = value
+  },
+})
+const triggerOptions = [
+  {value: 'unknown_face', label: '检测到未录入的人（陌生人）'},
+  {value: 'no_known_face', label: '没有已录入的人在画面里（人离开）'},
+  {value: 'no_face', label: '画面里完全没有脸'},
+]
+const triggerText = computed(() => triggerOptions.find((option) => option.value === status.trigger)?.label || '检测到未录入的人')
 const events = ref([])
 const eventPage = reactive({page: 1, pageSize: 10, total: 0})
 const frameTick = ref(0)
@@ -41,7 +73,7 @@ let lastSeenLockAt = ''
 
 const stateText = computed(() => {
   if (!status.enabled) return '未启用'
-  if (status.running && status.ready) return status.triggering ? '检测到陌生人，正在计时' : '守护中'
+  if (status.running && status.ready) return status.triggering ? '正在计时' : '守护中'
   if (status.running) return '正在连接摄像头'
   return '已启用但未运行'
 })
@@ -53,10 +85,13 @@ const stateClass = computed(() => {
 })
 
 const sourceHint = computed(() => {
-  if (status.source.startsWith('image:')) {
-    return '当前为自测模式：循环播放一张静态图片，用于在没有摄像头时验证整条链路。'
+  if (form.source.startsWith('image:')) {
+    return '静态图片自测模式：循环播放这张图片，用于没有摄像头时验证整条链路。'
   }
-  return '摄像头设备（Linux V4L2），例如 /dev/video0；没有摄像头时可填 image:/绝对路径/照片.jpg 自测。'
+  if (!sources.value.length) {
+    return '本机没有发现可用的摄像头（V4L2 仅 Linux 支持）；可改用「自定义」填 image:/绝对路径/照片.jpg 自测，或填 RTSP 地址。'
+  }
+  return '下拉框里是本机检测到的摄像头；需要设备路径或图片自测时选「自定义」。'
 })
 
 function setNotice(text) {
@@ -73,7 +108,9 @@ function applyStatus(data) {
       source: data.source,
       lock_after_seconds: data.lock_after_seconds,
       cooldown_seconds: data.cooldown_seconds,
+      trigger: data.trigger,
     })
+    customSource.value = false
   }
   if (data.running && data.has_frame) {
     frameTick.value = Date.now()
@@ -82,6 +119,15 @@ function applyStatus(data) {
   if (data.last_lock_at && data.last_lock_at !== lastSeenLockAt) {
     lastSeenLockAt = data.last_lock_at
     loadEvents(1)
+  }
+}
+
+async function loadSources() {
+  try {
+    const data = await guardApi.sources()
+    sources.value = data.data || []
+  } catch (error) {
+    setNotice(friendlyError(error))
   }
 }
 
@@ -113,6 +159,7 @@ async function saveConfiguration() {
       source: form.source.trim(),
       lock_after_seconds: Number(form.lock_after_seconds),
       cooldown_seconds: Number(form.cooldown_seconds),
+      trigger: form.trigger,
     })
     applyStatus(data)
     dirty.value = false
@@ -143,7 +190,16 @@ function eventKindText(kind) {
 }
 
 function eventReasonText(reason) {
-  return reason === 'manual_test' ? '手动测试' : '未录入人脸'
+  switch (reason) {
+    case 'manual_test':
+      return '手动测试'
+    case 'no_known_face':
+      return '已录入的人离开'
+    case 'no_face':
+      return '画面无人'
+    default:
+      return '未录入人脸'
+  }
 }
 
 function faceStatusText(face) {
@@ -154,6 +210,7 @@ function faceStatusText(face) {
 
 onMounted(() => {
   loadStatus()
+  loadSources()
   loadEvents(1)
   pollTimer = setInterval(loadStatus, 2000)
 })
@@ -204,11 +261,30 @@ onUnmounted(() => {
       </div>
 
       <div class="field">
+        <label for="guard-trigger">触发条件</label>
+        <select id="guard-trigger" v-model="form.trigger" @change="dirty = true">
+          <option v-for="option in triggerOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <p class="muted">
+          「人离开」模式在连续 {{ form.lock_after_seconds }} 秒看不到任何已录入的人后锁屏，画面无人和陌生人都在其中；
+          只想在镜头前彻底没人时锁屏，选「画面里完全没有脸」。
+        </p>
+      </div>
+
+      <div class="field">
         <label for="guard-source">视频源</label>
+        <select id="guard-source" v-model="sourceSelection">
+          <option v-for="option in sourceChoices" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+          <option value="__custom__">自定义…（设备路径 / 图片自测 / RTSP）</option>
+        </select>
         <input
-          id="guard-source"
+          v-if="sourceSelection === '__custom__'"
           v-model="form.source"
-          placeholder="/dev/video0"
+          placeholder="/dev/video0 或 image:/绝对路径/照片.jpg"
           spellcheck="false"
           @input="dirty = true"
         />
@@ -273,7 +349,7 @@ onUnmounted(() => {
             员工 {{ status.known_faces }} · 陌生人 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}
           </p>
           <p v-if="status.triggering" class="warning">
-            已连续检测到未录入人脸<template v-if="status.unknown_since">（自 {{ status.unknown_since }} 起）</template>，达到触发延迟后会立即锁屏。
+            已连续触发「{{ triggerText }}」<template v-if="status.triggering_since">（自 {{ status.triggering_since }} 起）</template>，达到触发延迟后会立即锁屏。
           </p>
           <ul>
             <li v-for="(face, index) in status.faces" :key="index" :class="face.status">

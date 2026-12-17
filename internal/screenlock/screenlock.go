@@ -27,7 +27,7 @@ var ErrUnavailable = errors.New("没有可用的锁屏命令")
 
 // errNoMechanism explains what the admin can do when detection fails.
 func errNoMechanism() error {
-	return fmt.Errorf("%w：未找到 loginctl / GNOME 屏保 / xdg-screensaver，可设置 %s 指定锁屏命令",
+	return fmt.Errorf("%w：未找到本平台可用的锁屏机制，可设置 %s 指定锁屏命令",
 		ErrUnavailable, EnvLockCommand)
 }
 

@@ -105,13 +105,24 @@ func (s *eventSink) snapshot() []Event {
 // newTestManager builds a manager with a fake camera and fake locker.
 func newTestManager(t *testing.T, verdict Verdict, locker *fakeLocker, sink *eventSink) *Manager {
 	t.Helper()
+	return newTestManagerWith(t, Settings{}, verdict, locker, sink)
+}
+
+// newTestManagerWith is newTestManager with an explicit trigger mode.
+func newTestManagerWith(t *testing.T, settings Settings, verdict Verdict, locker *fakeLocker, sink *eventSink) *Manager {
+	t.Helper()
+	settings.Enabled = true
+	if settings.Source == "" {
+		settings.Source = "image:/test/only.jpg"
+	}
+	if settings.LockAfterSeconds == 0 {
+		settings.LockAfterSeconds = 1
+	}
+	if settings.CooldownSeconds == 0 {
+		settings.CooldownSeconds = 60
+	}
 	return New(Options{
-		Settings: Settings{
-			Enabled:          true,
-			Source:           "image:/test/only.jpg",
-			LockAfterSeconds: 1,
-			CooldownSeconds:  60,
-		},
+		Settings:      settings,
 		Analyzer:      staticAnalyzer(verdict),
 		Locker:        locker,
 		RecordEvent:   sink.record,
@@ -276,3 +287,57 @@ var errLockFailed = &lockError{}
 type lockError struct{}
 
 func (*lockError) Error() string { return "dbus: access denied" }
+
+func TestManagerLocksWhenTheOwnerLeaves(t *testing.T) {
+	locker := &fakeLocker{}
+	sink := &eventSink{}
+	manager := newTestManagerWith(t, Settings{Trigger: TriggerNoKnownFace}, Verdict{}, locker, sink)
+	defer manager.Stop()
+	if err := manager.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, 3*time.Second, "the guard never locked an empty frame", func() bool {
+		return locker.lockCount() > 0
+	})
+	events := sink.snapshot()
+	if len(events) == 0 || events[0].Kind != "lock" || events[0].Reason != TriggerNoKnownFace {
+		t.Fatalf("unexpected event payload: %+v", events)
+	}
+	if status := manager.Status(); status.LastLockReason != TriggerNoKnownFace {
+		t.Fatalf("status reason = %q", status.LastLockReason)
+	}
+}
+
+func TestManagerNoFaceModeIgnoresAStranger(t *testing.T) {
+	locker := &fakeLocker{}
+	sink := &eventSink{}
+	manager := newTestManagerWith(t, Settings{Trigger: TriggerNoFace}, Verdict{
+		Unknown: 1,
+		Faces:   []FaceInfo{{Status: "unknown", Similarity: 0.2}},
+	}, locker, sink)
+	defer manager.Stop()
+	if err := manager.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if locker.lockCount() != 0 {
+		t.Fatalf("no_face mode must ignore a stranger, got %d locks", locker.lockCount())
+	}
+}
+
+func TestSettingsTriggerValidationAndDefaults(t *testing.T) {
+	if err := (Settings{Trigger: "bogus"}).Validate(); err == nil {
+		t.Fatalf("an unknown trigger must be rejected")
+	}
+	if got := (Settings{}).Normalized().Trigger; got != TriggerUnknownFace {
+		t.Fatalf("default trigger = %q, want %q", got, TriggerUnknownFace)
+	}
+	for _, trigger := range []string{TriggerUnknownFace, TriggerNoKnownFace, TriggerNoFace} {
+		if !ValidTrigger(trigger) {
+			t.Fatalf("%q must be a valid trigger", trigger)
+		}
+	}
+	if ValidTrigger("") || ValidTrigger("no_one") {
+		t.Fatalf("empty or unknown triggers must be invalid")
+	}
+}

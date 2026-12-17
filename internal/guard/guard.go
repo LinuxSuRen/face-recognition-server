@@ -3,10 +3,11 @@
 // through the platform's own lock command when an unknown person stays in
 // front of it.
 //
-// The guard deliberately errs on the safe side. Only an unknown-only frame
-// can arm it, the streak must last LockAfter, and a cooldown prevents lock
-// spam. Every lock is recorded as an event with the frame snapshot, so an
-// admin can audit why the screen locked.
+// The trigger is configurable: lock when a stranger shows up (the default),
+// when nobody recognizable is in view, or when the frame has no face at all.
+// The streak must last LockAfter, and a cooldown prevents lock spam. Every
+// lock is recorded as an event with the frame snapshot, so an admin can audit
+// why the screen locked.
 package guard
 
 import (
@@ -30,8 +31,19 @@ const (
 	// DefaultLockAfterSeconds is how long an unknown-only frame must persist
 	// before the screen locks.
 	DefaultLockAfterSeconds = 3
-	// DefaultCooldownSeconds prevents lock spam while a stranger stays.
+	// DefaultCooldownSeconds prevents lock spam while the trigger persists.
 	DefaultCooldownSeconds = 30
+	// TriggerUnknownFace locks when a face that belongs to nobody enrolled
+	// stays in view.
+	TriggerUnknownFace = "unknown_face"
+	// TriggerNoKnownFace locks when no enrolled face is in view, whether the
+	// frame is empty or shows strangers — "the owner left".
+	TriggerNoKnownFace = "no_known_face"
+	// TriggerNoFace locks only when the frame has no face at all, tolerating
+	// a momentary mis-recognition while the owner still sits there.
+	TriggerNoFace = "no_face"
+	// DefaultTrigger keeps the original stranger-triggered behaviour.
+	DefaultTrigger = TriggerUnknownFace
 	// DefaultAnalysisEvery paces recognition; the guard always analyzes the
 	// newest frame, so a slow engine never builds a backlog.
 	DefaultAnalysisEvery = 700 * time.Millisecond
@@ -47,6 +59,7 @@ const (
 	SettingSource    = "guard_source"
 	SettingLockAfter = "guard_lock_after_seconds"
 	SettingCooldown  = "guard_cooldown_seconds"
+	SettingTrigger   = "guard_trigger"
 )
 
 // Settings are the persisted guard preferences.
@@ -55,6 +68,9 @@ type Settings struct {
 	Source           string `json:"source"`
 	LockAfterSeconds int    `json:"lock_after_seconds"`
 	CooldownSeconds  int    `json:"cooldown_seconds"`
+	// Trigger picks what arms the guard: unknown_face (default),
+	// no_known_face or no_face.
+	Trigger string `json:"trigger"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -63,6 +79,7 @@ func DefaultSettings() Settings {
 		Source:           DefaultSource,
 		LockAfterSeconds: DefaultLockAfterSeconds,
 		CooldownSeconds:  DefaultCooldownSeconds,
+		Trigger:          DefaultTrigger,
 	}
 }
 
@@ -80,7 +97,19 @@ func (s Settings) withDefaults() Settings {
 	if s.CooldownSeconds <= 0 {
 		s.CooldownSeconds = defaults.CooldownSeconds
 	}
+	if !ValidTrigger(s.Trigger) {
+		s.Trigger = defaults.Trigger
+	}
 	return s
+}
+
+// ValidTrigger reports whether trigger is a supported trigger mode.
+func ValidTrigger(trigger string) bool {
+	switch trigger {
+	case TriggerUnknownFace, TriggerNoKnownFace, TriggerNoFace:
+		return true
+	}
+	return false
 }
 
 // Validate rejects unusable configuration with user-facing copy. It also
@@ -89,6 +118,9 @@ func (s Settings) withDefaults() Settings {
 // leaving the guard dead.
 func (s Settings) Validate() error {
 	normalized := s.withDefaults()
+	if s.Trigger != "" && !ValidTrigger(s.Trigger) {
+		return errors.New("触发条件只支持 unknown_face（陌生人）、no_known_face（已录入的人离开）或 no_face（画面无人）")
+	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
 	}
@@ -97,6 +129,18 @@ func (s Settings) Validate() error {
 	}
 	_, err := DefaultSourceFactory(normalized.Source)
 	return err
+}
+
+// triggerDetail explains a lock in the language of the configured mode.
+func triggerDetail(trigger string) string {
+	switch trigger {
+	case TriggerNoFace:
+		return "画面中无人，已锁定屏幕"
+	case TriggerNoKnownFace:
+		return "画面中没有已录入的人，已锁定屏幕"
+	default:
+		return "检测到未录入人脸，已锁定屏幕"
+	}
 }
 
 // lockAfter is the configured delay as a duration.
@@ -319,22 +363,22 @@ func (m *Manager) LatestFrame() ([]byte, bool) {
 // Status is the UI projection of the guard state.
 type Status struct {
 	Settings
-	Running        bool       `json:"running"`
-	Ready          bool       `json:"ready"`
-	Locker         string     `json:"locker"`
-	Detail         string     `json:"detail"`
-	Faces          []FaceInfo `json:"faces"`
-	KnownFaces     int        `json:"known_faces"`
-	UnknownFaces   int        `json:"unknown_faces"`
-	UnusableFaces  int        `json:"unusable_faces"`
-	Triggering     bool       `json:"triggering"`
-	UnknownSince   string     `json:"unknown_since,omitempty"`
-	LastFrameAt    string     `json:"last_frame_at,omitempty"`
-	LastAnalysisAt string     `json:"last_analysis_at,omitempty"`
-	LastLockAt     string     `json:"last_lock_at,omitempty"`
-	LastLockReason string     `json:"last_lock_reason,omitempty"`
-	LastError      string     `json:"last_error,omitempty"`
-	HasFrame       bool       `json:"has_frame"`
+	Running         bool       `json:"running"`
+	Ready           bool       `json:"ready"`
+	Locker          string     `json:"locker"`
+	Detail          string     `json:"detail"`
+	Faces           []FaceInfo `json:"faces"`
+	KnownFaces      int        `json:"known_faces"`
+	UnknownFaces    int        `json:"unknown_faces"`
+	UnusableFaces   int        `json:"unusable_faces"`
+	Triggering      bool       `json:"triggering"`
+	TriggeringSince string     `json:"triggering_since,omitempty"`
+	LastFrameAt     string     `json:"last_frame_at,omitempty"`
+	LastAnalysisAt  string     `json:"last_analysis_at,omitempty"`
+	LastLockAt      string     `json:"last_lock_at,omitempty"`
+	LastLockReason  string     `json:"last_lock_reason,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	HasFrame        bool       `json:"has_frame"`
 }
 
 // Status returns a consistent snapshot.
@@ -369,7 +413,7 @@ func (m *Manager) Status() Status {
 	status.UnknownFaces = instance.verdict.Unknown
 	status.UnusableFaces = instance.verdict.Unusable
 	status.Triggering = instance.armed
-	status.UnknownSince = formatTime(instance.unknownSince)
+	status.TriggeringSince = formatTime(instance.streakSince)
 	status.LastFrameAt = formatTime(instance.lastFrameAt)
 	status.LastAnalysisAt = formatTime(instance.lastAnalysisAt)
 	status.LastLockAt = formatTime(instance.lastLockAt)
@@ -387,6 +431,7 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 		float64(settings.LockAfterSeconds)))
 	settings.CooldownSeconds = int(st.GetSettingFloat(ctx, SettingCooldown,
 		float64(settings.CooldownSeconds)))
+	settings.Trigger = st.GetSettingString(ctx, SettingTrigger, settings.Trigger)
 	return settings.withDefaults()
 }
 
@@ -397,6 +442,7 @@ func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error
 		SettingSource:    settings.Source,
 		SettingLockAfter: float64(settings.LockAfterSeconds),
 		SettingCooldown:  float64(settings.CooldownSeconds),
+		SettingTrigger:   settings.Trigger,
 	})
 }
 
@@ -432,7 +478,7 @@ type run struct {
 	armed          bool
 	lastFrameAt    time.Time
 	lastAnalysisAt time.Time
-	unknownSince   time.Time
+	streakSince    time.Time
 	lastLockAt     time.Time
 	lastLockReason string
 	lastError      string
@@ -569,14 +615,15 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	settings := r.manager.Settings()
 	now := r.manager.now()
-	result := r.tracker.observe(verdict, now, settings.lockAfter(), settings.cooldown())
+	result := r.tracker.observe(verdict, now,
+		settings.lockAfter(), settings.cooldown(), settings.Trigger)
 
 	r.mu.Lock()
 	r.analyzedSeq = seq
 	r.verdict = verdict
 	r.lastAnalysisAt = now
 	r.armed = result.Armed
-	r.unknownSince = r.tracker.unknownSince
+	r.streakSince = r.tracker.streakSince
 	r.lastError = ""
 	r.detail = "守护中"
 	r.mu.Unlock()
@@ -592,7 +639,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	if err := r.manager.locker.Lock(ctx); err != nil {
 		r.setError("锁屏失败：" + err.Error())
 		r.manager.record(Event{
-			Kind: "lock_failed", Reason: "unknown_face",
+			Kind: "lock_failed", Reason: settings.Trigger,
 			KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
 			BestSimilarity: bestSimilarity,
 		})
@@ -600,17 +647,18 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	r.mu.Lock()
 	r.lastLockAt = now
-	r.lastLockReason = "unknown_face"
-	r.detail = "检测到未录入人脸，已锁定屏幕"
+	r.lastLockReason = settings.Trigger
+	r.detail = triggerDetail(settings.Trigger)
 	r.mu.Unlock()
 	r.manager.record(Event{
-		Kind: "lock", Reason: "unknown_face",
+		Kind: "lock", Reason: settings.Trigger,
 		KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
 		BestSimilarity: bestSimilarity,
 		Image:          frame, ImageMimeType: "image/jpeg",
 	})
 	if r.manager.logger != nil {
 		r.manager.logger.Info("[guard] screen locked",
+			"trigger", settings.Trigger, "known_faces", verdict.Known,
 			"unknown_faces", verdict.Unknown, "best_similarity", bestSimilarity)
 	}
 }

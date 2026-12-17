@@ -26,6 +26,7 @@ type guardAPI struct {
 func registerGuardRoutes(mux *http.ServeMux, deps Deps) {
 	api := &guardAPI{manager: deps.Guard, store: deps.Store, logger: deps.Logger}
 	mux.HandleFunc("GET /api/v1/guard/status", api.status)
+	mux.HandleFunc("GET /api/v1/guard/sources", api.sources)
 	mux.HandleFunc("PUT /api/v1/guard/configuration", api.updateConfiguration)
 	mux.HandleFunc("POST /api/v1/guard/lock", api.lock)
 	mux.HandleFunc("GET /api/v1/guard/frame", api.frame)
@@ -38,6 +39,16 @@ func (api *guardAPI) status(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 
+// sources lists the video sources the admin can pick, plus the configured one
+// so a still-picture self-test never vanishes from the dropdown.
+func (api *guardAPI) sources(w http.ResponseWriter, _ *http.Request) {
+	current := api.manager.Settings().Source
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data":    guard.AvailableSources(current),
+		"current": current,
+	})
+}
+
 // guardConfigurationPayload patches the guard settings; omitted fields keep
 // their current value.
 type guardConfigurationPayload struct {
@@ -45,6 +56,7 @@ type guardConfigurationPayload struct {
 	Source           *string `json:"source"`
 	LockAfterSeconds *int    `json:"lock_after_seconds"`
 	CooldownSeconds  *int    `json:"cooldown_seconds"`
+	Trigger          *string `json:"trigger"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -67,6 +79,9 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.CooldownSeconds != nil {
 		settings.CooldownSeconds = *body.CooldownSeconds
 	}
+	if body.Trigger != nil {
+		settings.Trigger = *body.Trigger
+	}
 	settings = settings.Normalized()
 	if err := settings.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -88,7 +103,7 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	api.logger.Info("[guard] settings updated",
 		"enabled", settings.Enabled, "source", settings.Source,
 		"lock_after_seconds", settings.LockAfterSeconds,
-		"cooldown_seconds", settings.CooldownSeconds)
+		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger)
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 

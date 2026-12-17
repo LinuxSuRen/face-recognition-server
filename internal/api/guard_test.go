@@ -104,12 +104,19 @@ func TestGuardStatusAndConfiguration(t *testing.T) {
 	recorder = doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
 		"enabled": true, "source": "image:" + photo,
 		"lock_after_seconds": 2, "cooldown_seconds": 60,
+		"trigger": guard.TriggerNoKnownFace,
 	})
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	if !manager.Settings().Enabled || manager.Settings().Source != "image:"+photo {
 		t.Fatalf("settings not applied: %+v", manager.Settings())
+	}
+	if trigger := manager.Settings().Trigger; trigger != guard.TriggerNoKnownFace {
+		t.Fatalf("trigger = %q, want %q", trigger, guard.TriggerNoKnownFace)
+	}
+	if trigger := manager.Status().Trigger; trigger != guard.TriggerNoKnownFace {
+		t.Fatalf("status trigger = %q", trigger)
 	}
 	if !manager.Status().Running {
 		t.Fatalf("guard must be running after enabling")
@@ -141,6 +148,34 @@ func TestGuardStatusAndConfiguration(t *testing.T) {
 	}
 }
 
+func TestGuardSourcesEndpointKeepsTheConfiguredSource(t *testing.T) {
+	handler, manager, _, _, _ := guardTestServer(t)
+
+	recorder := doJSON(t, handler, http.MethodGet, "/api/v1/guard/sources", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("sources = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		Current string               `json:"current"`
+		Data    []guard.SourceOption `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decoding sources: %v", err)
+	}
+	if payload.Current != manager.Settings().Source {
+		t.Fatalf("current = %q, settings = %q", payload.Current, manager.Settings().Source)
+	}
+	found := false
+	for _, option := range payload.Data {
+		if option.Value == payload.Current {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the configured source must be selectable: %+v", payload.Data)
+	}
+}
+
 func TestGuardConfigurationValidation(t *testing.T) {
 	handler, _, _, _, _ := guardTestServer(t)
 	for _, body := range []map[string]any{
@@ -148,6 +183,7 @@ func TestGuardConfigurationValidation(t *testing.T) {
 		{"enabled": true, "lock_after_seconds": 0},
 		{"enabled": true, "cooldown_seconds": 1},
 		{"enabled": true, "source": ""},
+		{"enabled": true, "trigger": "no_one"},
 	} {
 		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
 		if recorder.Code != http.StatusUnprocessableEntity {
