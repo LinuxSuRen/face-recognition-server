@@ -137,3 +137,18 @@ export const meApi = {
     return request('/api/v1/auth/face-login', {method: 'POST', body: form})
   },
 }
+
+export const guardApi = {
+  status() {
+    return request('/api/v1/guard/status')
+  },
+  updateConfiguration(body) {
+    return request('/api/v1/guard/configuration', {method: 'PUT', body: JSON.stringify(body)})
+  },
+  lock() {
+    return request('/api/v1/guard/lock', {method: 'POST'})
+  },
+  listEvents(params) {
+    return request(`/api/v1/guard/events${queryString(params)}`)
+  },
+}
