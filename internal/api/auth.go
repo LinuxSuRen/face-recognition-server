@@ -59,6 +59,8 @@ func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("POST /api/v1/verify", api.external(api.verify, "verify"))
 	mux.HandleFunc("POST /api/v1/identify", api.external(api.identify, "identify"))
 	mux.HandleFunc("POST /api/v1/enroll", api.external(api.enroll, "enroll"))
+	mux.HandleFunc("GET /api/v1/subjects/{subject}", api.external(api.subjectStatus, "enroll"))
+	mux.HandleFunc("DELETE /api/v1/subjects/{subject}", api.external(api.deleteSubject, "enroll"))
 }
 
 // ---- browser session auth ----
@@ -834,6 +836,57 @@ func (api *authAPI) enroll(w http.ResponseWriter, r *http.Request, _ *store.APIT
 		"sample_id":     template.ID,
 		"quality_score": face.Quality.Score,
 	})
+}
+
+// subjectStatus reports whether an external subject (for example
+// "hg-42" from home-gate) has enrolled face samples. It lets the caller
+// show a useful "已录入 / 未录入" state without guessing from verify errors.
+func (api *authAPI) subjectStatus(w http.ResponseWriter, r *http.Request, _ *store.APIToken) {
+	subject := strings.TrimSpace(r.PathValue("subject"))
+	if subject == "" {
+		writeError(w, http.StatusUnprocessableEntity, "缺少 subject")
+		return
+	}
+	response := map[string]any{
+		"subject": subject, "enrolled": false, "sample_count": 0, "enabled": false,
+	}
+	employee, err := api.deps.Store.GetEmployeeByNo(r.Context(), subject)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载员工失败")
+		return
+	}
+	response["name"] = employee.Name
+	response["enabled"] = employee.Enabled
+	response["sample_count"] = employee.SampleCount
+	response["enrolled"] = employee.Enabled && employee.SampleCount > 0
+	writeJSON(w, http.StatusOK, response)
+}
+
+// deleteSubject removes an external subject and all of its face samples.
+func (api *authAPI) deleteSubject(w http.ResponseWriter, r *http.Request, _ *store.APIToken) {
+	subject := strings.TrimSpace(r.PathValue("subject"))
+	if subject == "" {
+		writeError(w, http.StatusUnprocessableEntity, "缺少 subject")
+		return
+	}
+	employee, err := api.deps.Store.GetEmployeeByNo(r.Context(), subject)
+	if errors.Is(err, store.ErrNotFound) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载员工失败")
+		return
+	}
+	if err := api.deps.Store.DeleteEmployee(r.Context(), employee.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "删除人脸失败")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---- login audit ----

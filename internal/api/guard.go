@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -67,6 +68,24 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	settings := api.manager.Settings()
+	// Validate explicitly provided values before normalization turns 0/1 into
+	// defaults; otherwise an out-of-range request would be silently accepted.
+	if body.LockAfterSeconds != nil && (*body.LockAfterSeconds < 1 || *body.LockAfterSeconds > 60) {
+		writeError(w, http.StatusUnprocessableEntity, "触发延迟需在 1-60 秒之间")
+		return
+	}
+	if body.CooldownSeconds != nil && (*body.CooldownSeconds < 5 || *body.CooldownSeconds > 3600) {
+		writeError(w, http.StatusUnprocessableEntity, "冷却时间需在 5-3600 秒之间")
+		return
+	}
+	if body.Source != nil && strings.TrimSpace(*body.Source) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "摄像头来源不能为空")
+		return
+	}
+	if body.Trigger != nil && !guard.ValidTrigger(*body.Trigger) {
+		writeError(w, http.StatusUnprocessableEntity, "触发条件只支持 unknown_face、no_known_face 或 no_face")
+		return
+	}
 	if body.Enabled != nil {
 		settings.Enabled = *body.Enabled
 	}
