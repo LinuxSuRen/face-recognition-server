@@ -21,6 +21,11 @@ const status = reactive({
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
+  wake_on_trusted: false,
+  wake_delay_seconds: 2,
+  wake_cooldown_seconds: 30,
+  waker: '',
+  last_wake_at: '',
   known_faces: 0,
   unknown_faces: 0,
   unusable_faces: 0,
@@ -42,6 +47,9 @@ const form = reactive({
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
+  wake_on_trusted: false,
+  wake_delay_seconds: 2,
+  wake_cooldown_seconds: 30,
 })
 // employees available for the trust allowlist
 const employees = ref([])
@@ -141,6 +149,9 @@ function applyStatus(data) {
       trigger: data.trigger,
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: data.trusted_employee_ids || [],
+      wake_on_trusted: Boolean(data.wake_on_trusted),
+      wake_delay_seconds: data.wake_delay_seconds || 2,
+      wake_cooldown_seconds: data.wake_cooldown_seconds || 30,
     })
     customSource.value = false
   }
@@ -214,6 +225,9 @@ async function saveConfiguration() {
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
+      wake_on_trusted: form.wake_on_trusted,
+      wake_delay_seconds: Number(form.wake_delay_seconds),
+      wake_cooldown_seconds: Number(form.wake_cooldown_seconds),
     })
     applyStatus(data)
     dirty.value = false
@@ -240,7 +254,9 @@ async function testLock() {
 }
 
 function eventKindText(kind) {
-  return kind === 'lock_failed' ? '锁屏失败' : '已锁屏'
+  if (kind === 'lock_failed') return '锁屏失败'
+  if (kind === 'wake') return '已点亮屏幕'
+  return '已锁屏'
 }
 
 function eventReasonText(reason) {
@@ -249,6 +265,8 @@ function eventReasonText(reason) {
       return '手动测试'
     case 'no_known_face':
       return '画面中没有授信的人'
+    case 'wake_on_trusted':
+      return '授信人出现，已点亮屏幕'
     case 'no_face':
       return '画面无人'
     default:
@@ -373,6 +391,51 @@ onUnmounted(() => {
         </p>
       </div>
 
+      <div class="setting-row">
+        <div>
+          <strong>授信人出现时点亮屏幕</strong>
+          <p class="muted">
+            屏幕锁定或熄屏时，如果镜头前出现信任名单中的人并持续一段时间，自动点亮显示器。
+            只点亮屏幕，<strong>不会解除锁定</strong>，仍需密码或系统生物识别解锁。
+          </p>
+        </div>
+        <label class="switch">
+          <input v-model="form.wake_on_trusted" type="checkbox" :disabled="!status.waker" @change="dirty = true" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p v-if="status.waker" class="muted">当前唤醒方式：{{ status.waker }}</p>
+      <p v-else class="muted">
+        当前平台不支持自动唤醒（Wayland/Windows 无标准接口）；可设置
+        <code>FACE_RECOGNITION_WAKE_COMMAND</code> 指定唤醒命令。
+      </p>
+      <div v-if="form.wake_on_trusted" class="field-row">
+        <div class="field">
+          <label for="guard-wake-delay">唤醒延迟（秒）</label>
+          <input
+            id="guard-wake-delay"
+            v-model.number="form.wake_delay_seconds"
+            type="number"
+            min="1"
+            max="10"
+            @input="dirty = true"
+          />
+          <p class="muted">授信人需要在镜头前持续这么久才点亮，避免路人一掠而过。</p>
+        </div>
+        <div class="field">
+          <label for="guard-wake-cooldown">唤醒冷却（秒）</label>
+          <input
+            id="guard-wake-cooldown"
+            v-model.number="form.wake_cooldown_seconds"
+            type="number"
+            min="5"
+            max="300"
+            @input="dirty = true"
+          />
+          <p class="muted">两次点亮之间的最小间隔；每个锁定周期最多点亮一次。</p>
+        </div>
+      </div>
+
       <div class="field">
         <label for="guard-source">视频源</label>
         <select id="guard-source" v-model="sourceSelection">
@@ -418,6 +481,7 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <p v-if="status.last_wake_at" class="muted">最近唤醒：{{ status.last_wake_at }}</p>
       <p class="muted trust-summary">
         当前授信：
         <template v-if="status.trust_mode === 'allowlist'">

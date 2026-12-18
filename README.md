@@ -41,8 +41,10 @@ images are stored with their 128-d normalized embeddings.
 - **Screen guard** (屏幕守护): an optional background watch of one local
   camera that **locks the desktop** when a face that is not enrolled stays
   in front of it — with a trigger delay, a cooldown and an audited frame
-  snapshot per lock. The login page can **reuse the guard's camera stream**,
-  so face login keeps working while the guard owns the device.
+  snapshot per lock. When a trusted person comes back in front of the locked
+  screen the guard can **wake the display again** (the session stays locked).
+  The login page can **reuse the guard's camera stream**, so face login keeps
+  working while the guard owns the device.
 - **Stranger auto-enrollment**: unknown faces seen repeatedly are promoted to
   employee profiles (flagged `auto_enrolled`); the screen guard deliberately
   does not trust those profiles.
@@ -174,6 +176,11 @@ How a lock happens:
 
 - in the default mode a trusted person disarms the guard, so a colleague
   passing behind you does not lock the screen;
+- when 授信人出现时点亮屏幕 is enabled, a trusted face in front of the locked
+  or blanked screen turns the display back on after the configured delay. The
+  session stays locked — the guard never authenticates anybody, so a password,
+  fingerprint or whatever the operating system offers is still required. One
+  wake per lock episode, with a cooldown;
 - after a lock the guard cools down (default 30 s), so the condition staying
   true cannot spam the lock screen;
 - every trigger is recorded under 屏幕守护 → 锁屏记录 together with the
@@ -189,6 +196,16 @@ stored in the database, so they survive restarts:
 | 触发延迟 | `3` s | how long the trigger condition must persist before locking |
 | 冷却时间 | `30` s | silent period after a lock |
 | 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
+| 授信人出现时点亮屏幕 | 关闭 | wake the display for a trusted face while the screen is locked (`guard_wake_on_trusted`); 唤醒延迟 2 s, 唤醒冷却 30 s. The session stays locked |
+
+Wake support depends on the desktop: Linux/X11 uses `xset dpms force on`,
+macOS uses `caffeinate -u -t 1`. Wayland sessions and Windows have no standard
+way to wake a blanked locked screen, so the toggle stays disabled unless
+`FACE_RECOGNITION_WAKE_COMMAND` names a command that wakes the display (the
+same escape hatch as `FACE_RECOGNITION_LOCK_COMMAND`; CI and the end-to-end
+suite use marker commands). The guard only ever turns the display on: it never
+unlocks, and prefers to wait until a trusted face has stayed in view for the
+configured delay so a photo or a passer-by cannot light the screen.
 
 The allowlist is edited in 屏幕守护 → 信任名单: pick “仅限指定的员工清单”,
 search the employee library and tick the people the screen should stay
@@ -313,6 +330,7 @@ vault from then on.
 | `FACE_RECOGNITION_AUTH` | `enabled` | session auth for management endpoints; `disabled` is the single-user escape hatch |
 | `FACE_RECOGNITION_ADMIN_PASSWORD` | random, issued once | bootstrap admin password on first boot (no default password; the generated one is printed once and kept in `initial-admin-password`, 0600) |
 | `FACE_RECOGNITION_LOCK_COMMAND` | platform default | shell command the screen guard runs to lock the screen (see Screen guard) |
+| `FACE_RECOGNITION_WAKE_COMMAND` | platform default | shell command the screen guard runs to wake the display (X11/macOS auto-detect; needed on Wayland/Windows for 授信人出现时点亮屏幕) |
 | `FACE_RECOGNITION_SERVER_CAMERA_LOGIN` | `loopback` | client networks allowed to use the server camera for face login: `loopback`, `disabled` or a comma separated CIDR list |
 | `FACE_RECOGNITION_OIDC_ISSUER` | — | OIDC issuer URL (e.g. home-gate); enables SSO |
 | `FACE_RECOGNITION_OIDC_CLIENT_ID` | — | OIDC client id |
@@ -404,8 +422,8 @@ go test -tags e2e ./internal/e2e/ -v              # boots the real binary:
 
 The `TestE2EScreenGuard*` cases also boot the real binary: they replay a
 still photo as the guard camera and set
-`FACE_RECOGNITION_LOCK_COMMAND` to a marker command, so they need neither a
-camera nor a desktop session.
+`FACE_RECOGNITION_LOCK_COMMAND` / `FACE_RECOGNITION_WAKE_COMMAND` to marker
+commands, so they need neither a camera nor a desktop session.
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs five lanes: formatting/vet/unit
 tests, the web build, the CGO build with real-model integration tests, the
