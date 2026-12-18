@@ -375,9 +375,11 @@ func TestGuardManualWake(t *testing.T) {
 func TestGuardRequireEyesOpenConfiguration(t *testing.T) {
 	handler, manager, _, _, photo := guardTestServer(t)
 	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
-		"enabled":           true,
-		"source":            "image:" + photo,
-		"require_eyes_open": true,
+		"enabled":              true,
+		"source":               "image:" + photo,
+		"require_eyes_open":    true,
+		"eyes_idle_seconds":    90,
+		"eyes_confirm_seconds": 10,
 	})
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("require_eyes_open configuration = %d: %s", recorder.Code, recorder.Body.String())
@@ -386,7 +388,32 @@ func TestGuardRequireEyesOpenConfiguration(t *testing.T) {
 		t.Fatalf("require_eyes_open not applied: %+v", manager.Settings())
 	}
 	status := decodeBody(t, recorder)
-	if status["require_eyes_open"] != true || status["eyes_open_supported"] != true {
+	if status["require_eyes_open"] != true || status["eyes_open_supported"] != true ||
+		status["eyes_idle_seconds"].(float64) != 90 || status["eyes_confirm_seconds"].(float64) != 10 {
 		t.Fatalf("status must expose the eyes policy and support: %v", status)
+	}
+}
+
+// TestGuardEyesTuningValidation rejects out-of-range eye policy knobs.
+func TestGuardEyesTuningValidation(t *testing.T) {
+	handler, _, _, _, photo := guardTestServer(t)
+	for name, payload := range map[string]map[string]any{
+		"negative idle":    {"eyes_idle_seconds": -1},
+		"too long idle":    {"eyes_idle_seconds": 3601},
+		"too long confirm": {"eyes_confirm_seconds": 61},
+	} {
+		body := map[string]any{
+			"enabled":           true,
+			"source":            "image:" + photo,
+			"trigger":           "no_known_face",
+			"require_eyes_open": true,
+		}
+		for key, value := range payload {
+			body[key] = value
+		}
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity && recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 422", name, recorder.Code)
+		}
 	}
 }

@@ -25,6 +25,8 @@ const status = reactive({
   wake_delay_seconds: 2,
   wake_cooldown_seconds: 30,
   require_eyes_open: false,
+  eyes_idle_seconds: 60,
+  eyes_confirm_seconds: 8,
   eyes_open_supported: false,
   waker: '',
   last_wake_at: '',
@@ -53,6 +55,8 @@ const form = reactive({
   wake_delay_seconds: 2,
   wake_cooldown_seconds: 30,
   require_eyes_open: false,
+  eyes_idle_seconds: 60,
+  eyes_confirm_seconds: 8,
 })
 // employees available for the trust allowlist
 const employees = ref([])
@@ -154,6 +158,8 @@ function applyStatus(data) {
       trusted_employee_ids: data.trusted_employee_ids || [],
       wake_on_trusted: Boolean(data.wake_on_trusted),
       require_eyes_open: Boolean(data.require_eyes_open),
+      eyes_idle_seconds: data.eyes_idle_seconds ?? 60,
+      eyes_confirm_seconds: data.eyes_confirm_seconds ?? 8,
       wake_delay_seconds: data.wake_delay_seconds || 2,
       wake_cooldown_seconds: data.wake_cooldown_seconds || 30,
     })
@@ -231,6 +237,8 @@ async function saveConfiguration() {
       trusted_employee_ids: form.trusted_employee_ids,
       wake_on_trusted: form.wake_on_trusted,
       require_eyes_open: form.require_eyes_open,
+      eyes_idle_seconds: Number(form.eyes_idle_seconds),
+      eyes_confirm_seconds: Number(form.eyes_confirm_seconds),
       wake_delay_seconds: Number(form.wake_delay_seconds),
       wake_cooldown_seconds: Number(form.wake_cooldown_seconds),
     })
@@ -483,6 +491,34 @@ onUnmounted(() => {
       <p v-if="!status.eyes_open_supported" class="muted">
         识别引擎未加载眼睛状态模型，当前无法启用闭眼判定（模型会在首次启动时自动下载）。
       </p>
+      <div v-if="form.require_eyes_open && status.eyes_open_supported" class="field-row">
+        <div class="field">
+          <label for="guard-eyes-idle">键鼠空闲门控（秒）</label>
+          <input
+            id="guard-eyes-idle"
+            v-model.number="form.eyes_idle_seconds"
+            type="number"
+            min="0"
+            max="3600"
+            @input="dirty = true"
+          />
+          <p class="muted">
+            只有键鼠空闲超过这么久才启用闭眼判定；正在打字/滑动时永不因眼睛误判锁屏。0 表示始终生效。
+          </p>
+        </div>
+        <div class="field">
+          <label for="guard-eyes-confirm">闭眼确认时长（秒）</label>
+          <input
+            id="guard-eyes-confirm"
+            v-model.number="form.eyes_confirm_seconds"
+            type="number"
+            min="1"
+            max="60"
+            @input="dirty = true"
+          />
+          <p class="muted">连续多帧判为闭眼、且持续这么久才算「不在场」，避免单帧误判导致锁屏。</p>
+        </div>
+      </div>
 
       <div class="field">
         <label for="guard-source">视频源</label>

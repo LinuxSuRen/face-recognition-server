@@ -75,6 +75,13 @@ const (
 	// SettingRequireEyesOpen treats a trusted face with closed eyes as "not
 	// present": resting with eyes closed arms the lock like an empty frame.
 	SettingRequireEyesOpen = "guard_require_eyes_open"
+	// SettingEyesIdleSeconds only applies the eyes policy after the user has
+	// been idle for this long (0 = always). This keeps active use (typing,
+	// scrolling) from ever locking on a noisy eye-classifier frame.
+	SettingEyesIdleSeconds = "guard_eyes_idle_seconds"
+	// SettingEyesConfirmSeconds is how long the eyes must stay closed before
+	// the face counts as "not present".
+	SettingEyesConfirmSeconds = "guard_eyes_confirm_seconds"
 	// SettingWakeOnTrusted turns the display on when a trusted face shows up
 	// in front of the locked screen (the session stays locked).
 	SettingWakeOnTrusted = "guard_wake_on_trusted"
@@ -107,6 +114,12 @@ type Settings struct {
 	// RequireEyesOpen counts a trusted face with closed eyes as not present.
 	// Only available when the engine loaded the eye-state classifier.
 	RequireEyesOpen bool `json:"require_eyes_open"`
+	// EyesIdleSeconds gates the eyes policy on input idleness (0 = always
+	// apply). A user typing or scrolling is never locked by a noisy frame.
+	EyesIdleSeconds int `json:"eyes_idle_seconds"`
+	// EyesConfirmSeconds is how long the eyes must stay closed before the
+	// face counts as not present.
+	EyesConfirmSeconds int `json:"eyes_confirm_seconds"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -119,6 +132,8 @@ func DefaultSettings() Settings {
 		TrustMode:           TrustModeAll,
 		WakeDelaySeconds:    DefaultWakeDelaySeconds,
 		WakeCooldownSeconds: DefaultWakeCooldownSeconds,
+		EyesIdleSeconds:     60,
+		EyesConfirmSeconds:  8,
 	}
 }
 
@@ -147,6 +162,9 @@ func (s Settings) withDefaults() Settings {
 	}
 	if s.WakeCooldownSeconds <= 0 {
 		s.WakeCooldownSeconds = defaults.WakeCooldownSeconds
+	}
+	if s.EyesConfirmSeconds <= 0 {
+		s.EyesConfirmSeconds = defaults.EyesConfirmSeconds
 	}
 	// normalise the allowlist: positive, de-duplicated, stable order
 	if s.TrustMode == TrustModeAllowlist {
@@ -202,6 +220,12 @@ func (s Settings) Validate() error {
 	}
 	if normalized.WakeCooldownSeconds < 5 || normalized.WakeCooldownSeconds > 300 {
 		return errors.New("唤醒冷却需在 5-300 秒之间")
+	}
+	if normalized.EyesIdleSeconds < 0 || normalized.EyesIdleSeconds > 3600 {
+		return errors.New("眼睛判定空闲门控需在 0-3600 秒之间（0 表示始终生效）")
+	}
+	if normalized.EyesConfirmSeconds < 1 || normalized.EyesConfirmSeconds > 60 {
+		return errors.New("闭眼确认时长需在 1-60 秒之间")
 	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
@@ -588,6 +612,10 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 		float64(settings.CooldownSeconds)))
 	settings.Trigger = st.GetSettingString(ctx, SettingTrigger, settings.Trigger)
 	settings.RequireEyesOpen = st.GetSettingBool(ctx, SettingRequireEyesOpen, settings.RequireEyesOpen)
+	settings.EyesIdleSeconds = int(st.GetSettingFloat(ctx, SettingEyesIdleSeconds,
+		float64(settings.EyesIdleSeconds)))
+	settings.EyesConfirmSeconds = int(st.GetSettingFloat(ctx, SettingEyesConfirmSeconds,
+		float64(settings.EyesConfirmSeconds)))
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
@@ -607,16 +635,18 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
-		SettingEnabled:         settings.Enabled,
-		SettingSource:          settings.Source,
-		SettingLockAfter:       float64(settings.LockAfterSeconds),
-		SettingCooldown:        float64(settings.CooldownSeconds),
-		SettingTrigger:         settings.Trigger,
-		SettingTrustMode:       settings.TrustMode,
-		SettingRequireEyesOpen: settings.RequireEyesOpen,
-		SettingWakeOnTrusted:   settings.WakeOnTrusted,
-		SettingWakeDelay:       float64(settings.WakeDelaySeconds),
-		SettingWakeCooldown:    float64(settings.WakeCooldownSeconds),
+		SettingEnabled:            settings.Enabled,
+		SettingSource:             settings.Source,
+		SettingLockAfter:          float64(settings.LockAfterSeconds),
+		SettingCooldown:           float64(settings.CooldownSeconds),
+		SettingTrigger:            settings.Trigger,
+		SettingTrustMode:          settings.TrustMode,
+		SettingRequireEyesOpen:    settings.RequireEyesOpen,
+		SettingEyesIdleSeconds:    float64(settings.EyesIdleSeconds),
+		SettingEyesConfirmSeconds: float64(settings.EyesConfirmSeconds),
+		SettingWakeOnTrusted:      settings.WakeOnTrusted,
+		SettingWakeDelay:          float64(settings.WakeDelaySeconds),
+		SettingWakeCooldown:       float64(settings.WakeCooldownSeconds),
 		// JSON round-trips through []any, so store the ids as a plain list
 		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})

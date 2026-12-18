@@ -12,24 +12,26 @@ import (
 
 const (
 	// eyeStateInputSize is the fixed input edge of the OpenVINO
-	// open-closed-eye-0001 classifier (32x32 RGB/BGR, normalized to
-	// (v-127)/255 by the Open Model Zoo adapter).
+	// open-closed-eye-0001 classifier (32x32, normalized to (v-127)/255).
 	eyeStateInputSize = 32
 	// eyeStateOpenClass is the softmax index of "open". The Open Model Zoo
 	// README lists [open, closed], but the artifact (and the original
 	// training code: label 1 = filenames starting with 'o') emits
 	// [closed, open].
 	eyeStateOpenClass = 1
-	// eyeStateOpenThreshold is the per-eye open probability threshold. A
-	// face counts as awake only when both eyes clear it.
+	// eyeStateOpenThreshold is the per-crop open probability threshold.
 	eyeStateOpenThreshold = 0.5
-	// eyeCropIPDRatio sizes the square eye crop as a fraction of the
-	// interpupillary distance; this window fills the classifier input with
-	// the eye and its lids rather than brow or cheek.
-	eyeCropIPDRatio = 0.60
 	// eyeCropMinSide avoids degenerate crops on tiny faces.
 	eyeCropMinSide = 12
 )
+
+// eyeCropScales are the crop sizes as a fraction of the interpupillary
+// distance. Several sizes are tried because the tiny classifier is sensitive
+// to how much brow/cheek enters the crop.
+var eyeCropScales = []float64{0.45, 0.55, 0.65}
+
+// eyeCropOffsets nudge the crop along the eye-line normal (in IPD units).
+var eyeCropOffsets = []float64{-0.07, 0, 0.07}
 
 // loadEyeStateSession opens the eye classifier and allocates its input tensor.
 func loadEyeStateSession(path string) (*ort.DynamicAdvancedSession, *ort.Tensor[float32], error) {
@@ -60,9 +62,7 @@ func loadEyeStateSession(path string) (*ort.DynamicAdvancedSession, *ort.Tensor[
 	return session, tensor, nil
 }
 
-// annotateEyes fills EyesOpen / EyeOpenProbability on accepted faces. Faces
-// that fail the quality gates are left unknown: the guard only trusts faces
-// that could be embedded anyway.
+// annotateEyes fills EyesOpen / EyeOpenProbability on accepted faces.
 func (e *ortEngine) annotateEyes(img *engine.Image, faces []engine.ExtractedFace) {
 	for index := range faces {
 		if !faces[index].Quality.Accepted {
@@ -78,118 +78,205 @@ func (e *ortEngine) annotateEyes(img *engine.Image, faces []engine.ExtractedFace
 	}
 }
 
-// classifyEyes runs the classifier on both eye crops. ok is false when the
-// crops or the model output are unusable.
+// classifyEyes decides whether both eyes are open. It is deliberately biased
+// towards "open": a closed verdict requires every crop to disagree and no
+// iris-like dark blob. A false "closed" is far more disruptive (locks the
+// screen while the user is working) than a missed nap detection.
 func (e *ortEngine) classifyEyes(img *engine.Image, face engine.Face) (bool, float64, bool) {
-	ipd := math.Abs(float64(face.Landmarks[1][0] - face.Landmarks[0][0]))
+	ipd := math.Hypot(float64(face.Landmarks[1][0]-face.Landmarks[0][0]),
+		float64(face.Landmarks[1][1]-face.Landmarks[0][1]))
 	if ipd < 1 {
 		return false, 0, false
 	}
-	side := eyeCropSide(ipd)
+	roll := math.Atan2(float64(face.Landmarks[1][1]-face.Landmarks[0][1]),
+		float64(face.Landmarks[1][0]-face.Landmarks[0][0]))
+	skin := faceSkinLuminance(img, face)
+	open := [2]bool{}
 	probabilities := [2]float64{}
 	for eye := 0; eye < 2; eye++ {
-		x1, y1, x2, y2, ok := eyeCropBox(face.Landmarks[eye], side, img.Width, img.Height)
-		if !ok {
-			return false, 0, false
+		landmark := face.Landmarks[eye]
+		best := 0.0
+		for _, scale := range eyeCropScales {
+			for _, offset := range eyeCropOffsets {
+				side := scale * ipd
+				if side < eyeCropMinSide {
+					continue
+				}
+				// the offset shifts along the eye-line normal
+				nx, ny := -math.Sin(roll), math.Cos(roll)
+				cx := float64(landmark[0]) + offset*ipd*nx
+				cy := float64(landmark[1]) + offset*ipd*ny
+				probability, ok := e.runEyeState(eyePatchInput(img, cx, cy, side, roll))
+				if !ok {
+					continue
+				}
+				if probability > best {
+					best = probability
+				}
+			}
 		}
-		input := eyePatchInput(img, x1, y1, x2, y2)
-		probability, ok := e.runEyeState(input)
-		if !ok {
-			return false, 0, false
+		// an iris-like dark blob is direct evidence of an open eye
+		if irisVisible(eyeLuminance(img, float64(landmark[0]), float64(landmark[1]),
+			0.55*ipd, roll), skin) {
+			best = 1
 		}
-		probabilities[eye] = probability
+		probabilities[eye] = best
+		open[eye] = best >= eyeStateOpenThreshold
 	}
-	open := probabilities[0] >= eyeStateOpenThreshold && probabilities[1] >= eyeStateOpenThreshold
-	return open, math.Min(probabilities[0], probabilities[1]), true
+	return open[0] && open[1], math.Min(probabilities[0], probabilities[1]), true
 }
 
-// eyeCropSide is the square crop edge for the given interpupillary distance.
-func eyeCropSide(ipd float64) int {
-	side := int(math.Round(eyeCropIPDRatio * ipd))
-	if side < eyeCropMinSide {
-		side = eyeCropMinSide
+// faceSkinLuminance samples a cheek/forehead patch as the brightness baseline
+// for the iris heuristic.
+func faceSkinLuminance(img *engine.Image, face engine.Face) float64 {
+	box := face.BBoxXYXY
+	width := float64(box[2] - box[0])
+	height := float64(box[3] - box[1])
+	sum, count := 0.0, 0
+	for y := int(float64(box[1]) + 0.55*height); y < int(float64(box[1])+0.8*height); y += 2 {
+		for x := int(float64(box[0]) + 0.3*width); x < int(float64(box[0])+0.7*width); x += 2 {
+			r, g, b := img.At(x, y)
+			sum += 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+			count++
+		}
 	}
-	return side
+	if count == 0 {
+		return 0
+	}
+	return sum / float64(count)
 }
 
-// eyeCropBox centers a square crop on one YuNet eye landmark and clamps it to
-// the image. ok is false when the crop would be degenerate.
-func eyeCropBox(landmark [2]float32, side, width, height int) (int, int, int, int, bool) {
-	if side < eyeCropMinSide {
-		side = eyeCropMinSide
+// eyeSample reads one pixel rotated around the eye center.
+func eyeSample(img *engine.Image, cx, cy, side, roll, u, v float64) (float64, float64, float64) {
+	cosA, sinA := math.Cos(-roll), math.Sin(-roll)
+	lx := (u+0.5)/eyeStateInputSize*side - side/2
+	ly := (v+0.5)/eyeStateInputSize*side - side/2
+	x := cx + lx*cosA - ly*sinA
+	y := cy + lx*sinA + ly*cosA
+	if x < 0 {
+		x = 0
 	}
-	cx, cy := int(math.Round(float64(landmark[0]))), int(math.Round(float64(landmark[1])))
-	x1, y1 := cx-side/2, cy-side/2
-	x2, y2 := x1+side, y1+side
-	if x1 < 0 {
-		x1 = 0
+	if y < 0 {
+		y = 0
 	}
-	if y1 < 0 {
-		y1 = 0
+	if x > float64(img.Width-1) {
+		x = float64(img.Width - 1)
 	}
-	if x2 > width {
-		x2 = width
+	if y > float64(img.Height-1) {
+		y = float64(img.Height - 1)
 	}
-	if y2 > height {
-		y2 = height
+	x0, y0 := int(x), int(y)
+	x1, y1 := x0+1, y0+1
+	if x1 >= img.Width {
+		x1 = img.Width - 1
 	}
-	if x2-x1 < eyeCropMinSide || y2-y1 < eyeCropMinSide {
-		return 0, 0, 0, 0, false
+	if y1 >= img.Height {
+		y1 = img.Height - 1
 	}
-	return x1, y1, x2, y2, true
+	fx, fy := x-float64(x0), y-float64(y0)
+	r00, g00, b00 := img.At(x0, y0)
+	r10, g10, b10 := img.At(x1, y0)
+	r01, g01, b01 := img.At(x0, y1)
+	r11, g11, b11 := img.At(x1, y1)
+	blend := func(a, b, c, d uint8) float64 {
+		top := float64(a) + (float64(b)-float64(a))*fx
+		bottom := float64(c) + (float64(d)-float64(c))*fx
+		return top + (bottom-top)*fy
+	}
+	return blend(r00, r10, r01, r11), blend(g00, g10, g01, g11), blend(b00, b10, b01, b11)
 }
 
-// eyePatchInput resizes the crop to 32x32 RGB->BGR and normalizes it the way
-// the Open Model Zoo adapter expects: (value-127)/255 per channel.
-func eyePatchInput(img *engine.Image, x1, y1, x2, y2 int) []float32 {
+// eyePatchInput samples a roll-aligned crop into BGR, normalized to
+// (value-127)/255 as the Open Model Zoo adapter expects.
+func eyePatchInput(img *engine.Image, cx, cy, side, roll float64) []float32 {
 	input := make([]float32, 3*eyeStateInputSize*eyeStateInputSize)
-	scaleX := float64(x2-x1) / eyeStateInputSize
-	scaleY := float64(y2-y1) / eyeStateInputSize
-	for y := 0; y < eyeStateInputSize; y++ {
-		fy := (float64(y)+0.5)*scaleY - 0.5
-		if fy < 0 {
-			fy = 0
-		}
-		y0 := int(math.Floor(fy))
-		y1f := fy - float64(y0)
-		if y0 >= y2-y1-1 {
-			y0 = y2 - y1 - 2
-			y1f = 1
-		}
-		for x := 0; x < eyeStateInputSize; x++ {
-			fx := (float64(x)+0.5)*scaleX - 0.5
-			if fx < 0 {
-				fx = 0
-			}
-			x0 := int(math.Floor(fx))
-			x1f := fx - float64(x0)
-			if x0 >= x2-x1-1 {
-				x0 = x2 - x1 - 2
-				x1f = 1
-			}
-			px := func(ox, oy int) (float64, float64, float64) {
-				r, g, b := img.At(x1+x0+ox, y1+y0+oy)
-				return float64(r), float64(g), float64(b)
-			}
-			r00, g00, b00 := px(0, 0)
-			r10, g10, b10 := px(1, 0)
-			r01, g01, b01 := px(0, 1)
-			r11, g11, b11 := px(1, 1)
-			interp := func(v00, v10, v01, v11 float64) float64 {
-				top := v00 + (v10-v00)*x1f
-				bottom := v01 + (v11-v01)*x1f
-				return top + (bottom-top)*y1f
-			}
-			r := interp(r00, r10, r01, r11)
-			g := interp(g00, g10, g01, g11)
-			b := interp(b00, b10, b01, b11)
-			offset := y*eyeStateInputSize + x
-			input[0*eyeStateInputSize*eyeStateInputSize+offset] = float32((b - 127) / 255)
-			input[1*eyeStateInputSize*eyeStateInputSize+offset] = float32((g - 127) / 255)
+	for v := 0; v < eyeStateInputSize; v++ {
+		for u := 0; u < eyeStateInputSize; u++ {
+			r, g, b := eyeSample(img, cx, cy, side, roll, float64(u), float64(v))
+			offset := v*eyeStateInputSize + u
+			input[offset] = float32((b - 127) / 255)
+			input[eyeStateInputSize*eyeStateInputSize+offset] = float32((g - 127) / 255)
 			input[2*eyeStateInputSize*eyeStateInputSize+offset] = float32((r - 127) / 255)
 		}
 	}
 	return input
+}
+
+// eyeLuminance samples the same crop as a 32x32 grayscale grid for the iris
+// heuristic.
+func eyeLuminance(img *engine.Image, cx, cy, side, roll float64) []float64 {
+	lum := make([]float64, eyeStateInputSize*eyeStateInputSize)
+	for v := 0; v < eyeStateInputSize; v++ {
+		for u := 0; u < eyeStateInputSize; u++ {
+			r, g, b := eyeSample(img, cx, cy, side, roll, float64(u), float64(v))
+			lum[v*eyeStateInputSize+u] = 0.299*r + 0.587*g + 0.114*b
+		}
+	}
+	return lum
+}
+
+// irisVisible reports a compact, round-ish dark blob (iris/pupil) that does
+// not touch the crop border. Eyelashes or a skin fold produce a thin or
+// border-touching line instead.
+func irisVisible(lum []float64, skin float64) bool {
+	const size = eyeStateInputSize
+	if skin <= 0 {
+		return false
+	}
+	threshold := skin * 0.45
+	visited := make([]bool, len(lum))
+	for index := range lum {
+		if visited[index] || lum[index] >= threshold {
+			continue
+		}
+		stack := []int{index}
+		visited[index] = true
+		area, minX, maxX, minY, maxY, border := 0, size, -1, size, -1, false
+		for len(stack) > 0 {
+			current := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			x, y := current%size, current/size
+			area++
+			if x < minX {
+				minX = x
+			}
+			if x > maxX {
+				maxX = x
+			}
+			if y < minY {
+				minY = y
+			}
+			if y > maxY {
+				maxY = y
+			}
+			if x == 0 || y == 0 || x == size-1 || y == size-1 {
+				border = true
+			}
+			for _, delta := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				nx, ny := x+delta[0], y+delta[1]
+				if nx < 0 || ny < 0 || nx >= size || ny >= size {
+					continue
+				}
+				next := ny*size + nx
+				if !visited[next] && lum[next] < threshold {
+					visited[next] = true
+					stack = append(stack, next)
+				}
+			}
+		}
+		if border || area < 6 {
+			continue
+		}
+		width, height := maxX-minX+1, maxY-minY+1
+		aspect := float64(width) / float64(height)
+		if aspect < 1 {
+			aspect = 1 / aspect
+		}
+		if aspect <= 2.2 {
+			return true
+		}
+	}
+	return false
 }
 
 // runEyeState feeds one 32x32 patch through the classifier and returns the

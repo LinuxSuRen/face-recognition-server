@@ -186,7 +186,7 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 		Analyzer: guard.NewFaceAnalyzer(faceEngine, faces, recognizer.Thresholds{
 			Known:   cfg.KnownThreshold,
 			Unknown: cfg.UnknownThreshold,
-		}),
+		}, screenlock.DetectIdle()),
 		Locker:            locker,
 		Waker:             waker,
 		EyesOpenSupported: eyesOpenSupported,
