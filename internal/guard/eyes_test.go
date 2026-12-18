@@ -2,6 +2,8 @@ package guard
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
@@ -85,6 +87,13 @@ func TestManagerRejectsEyesRequirementWithoutModel(t *testing.T) {
 	settings := DefaultSettings()
 	settings.Enabled = true
 	settings.RequireEyesOpen = true
+	// Check also validates the video source; CI has no ffmpeg, so use a
+	// still picture for this policy-only test.
+	photo := filepath.Join(t.TempDir(), "still.jpg")
+	if err := os.WriteFile(photo, []byte{1, 2, 3}, 0o644); err != nil {
+		t.Fatalf("writing self-test photo: %v", err)
+	}
+	settings.Source = "image:" + photo
 	manager := New(Options{
 		Settings: DefaultSettings(),
 		Analyzer: staticAnalyzer(Verdict{}),
