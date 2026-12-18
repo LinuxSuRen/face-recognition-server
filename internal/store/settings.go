@@ -93,3 +93,24 @@ func (s *Store) GetSettingFloat(ctx context.Context, key string, fallback float6
 	}
 	return value
 }
+
+// GetSettingString reads a string setting with a fallback.
+func (s *Store) GetSettingString(ctx context.Context, key, fallback string) string {
+	var raw string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT value FROM system_settings WHERE key = ?", key).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return fallback
+	}
+	if err != nil {
+		return fallback
+	}
+	var value string
+	if json.Unmarshal([]byte(raw), &value) != nil {
+		return fallback
+	}
+	if value == "" {
+		return fallback
+	}
+	return value
+}

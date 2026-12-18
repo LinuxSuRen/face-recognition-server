@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,10 +18,15 @@ import (
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/api"
 	authpkg "github.com/LinuxSuRen/face-recognition-server/internal/auth"
+	"github.com/LinuxSuRen/face-recognition-server/internal/bootstrap"
 	"github.com/LinuxSuRen/face-recognition-server/internal/config"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	_ "github.com/LinuxSuRen/face-recognition-server/internal/engine/onnxrt" // registers the CGO backend when built with cgo
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
+	"github.com/LinuxSuRen/face-recognition-server/internal/models"
+	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
+	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -33,6 +39,9 @@ func main() {
 		Level: slog.LevelInfo,
 	}))
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	faceStore, err := store.Open(cfg.DBPath)
 	if err != nil {
 		logger.Error("[server] opening database failed", "error", err)
@@ -40,9 +49,25 @@ func main() {
 	}
 	defer faceStore.Close()
 
+	// fetch the ONNX models on a fresh checkout so the engine does not start
+	// in the degraded models_missing state
+	if missing := models.Missing(cfg.ModelsDir); len(missing) > 0 {
+		if cfg.ModelsAutoDownload {
+			logger.Info("[server] downloading missing models",
+				"dir", cfg.ModelsDir, "count", len(missing))
+			if downloadErr := models.Ensure(ctx, cfg.ModelsDir, logger); downloadErr != nil {
+				logger.Warn("[server] model download failed",
+					"dir", cfg.ModelsDir, "error", downloadErr,
+					"hint", "运行 scripts/download-models.sh 手动下载，或用 FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD=disabled 关闭自动下载")
+			}
+		} else {
+			logger.Warn("[server] models missing and auto download disabled", "dir", cfg.ModelsDir)
+		}
+	}
+
 	faceEngine, err := engine.New(engine.Options{
-		DetectorPath:   filepath.Join(cfg.ModelsDir, "face_detection_yunet.onnx"),
-		RecognizerPath: filepath.Join(cfg.ModelsDir, "face_recognition_sface.onnx"),
+		DetectorPath:   filepath.Join(cfg.ModelsDir, models.DetectorFile),
+		RecognizerPath: filepath.Join(cfg.ModelsDir, models.RecognizerFile),
 	})
 	engineReason := ""
 	if err != nil {
@@ -59,19 +84,25 @@ func main() {
 	rtspManager := rtsp.NewManager(4)
 	defer rtspManager.StopAll()
 
+	// local screen guard: an optional background camera watcher that locks
+	// the desktop when an unknown person stays in front of the lens
+	guardManager := newGuardManager(logger, faceStore, faceEngine, cfg)
+	defer guardManager.Stop()
+	guardSettings := guardManager.Settings()
+	if guardSettings.Enabled {
+		if err := guardManager.Start(); err != nil {
+			logger.Warn("[server] screen guard failed to start", "reason", err.Error())
+		} else {
+			logger.Info("[server] screen guard started",
+				"source", guardSettings.Source, "locker", guardManager.Status().Locker)
+		}
+	}
+
 	// platform auth: bootstrap the admin account on first boot
 	authEnabled := config.LoadAuthEnabled()
 	if authEnabled {
-		if count, err := faceStore.CountUsers(context.Background()); err == nil && count == 0 {
-			password := config.LoadAdminPassword() // env or generated
-			if hash, hashErr := authpkg.HashPassword(password); hashErr == nil {
-				if _, createErr := faceStore.CreateUser(context.Background(),
-					"admin", "管理员", hash, authpkg.AdminRole, true); createErr == nil {
-					logger.Info("[server] bootstrap admin account created",
-						"username", "admin", "password", password,
-						"hint", "可用 FACE_RECOGNITION_ADMIN_PASSWORD 指定")
-				}
-			}
+		if count, err := faceStore.CountUsers(ctx); err == nil && count == 0 {
+			issueAdminCredential(ctx, faceStore, cfg, logger)
 		}
 	}
 
@@ -84,15 +115,13 @@ func main() {
 			Engine:      faceEngine,
 			EngineError: engineReason,
 			RTSP:        rtspManager,
+			Guard:       guardManager,
 			AuthEnabled: authEnabled,
 			OIDC:        config.LoadOIDC(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	api.SetVersion(version)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	listener, err := listenWithDrift(cfg.Addr, logger)
 	if err != nil {
@@ -121,6 +150,97 @@ func main() {
 		logger.Error("[server] graceful shutdown failed", "error", err)
 	}
 	logger.Info("[server] stopped")
+}
+
+// newGuardManager wires the screen guard to the face engine, the face
+// registry (audit trail) and the platform lock command.
+func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.Engine,
+	cfg config.Config) *guard.Manager {
+	locker, err := screenlock.Detect()
+	if err != nil {
+		logger.Warn("[server] screen lock mechanism unavailable", "reason", err.Error())
+	}
+	return guard.New(guard.Options{
+		Logger:   logger,
+		Settings: guard.LoadSettings(context.Background(), faces),
+		Analyzer: guard.NewFaceAnalyzer(faceEngine, faces, recognizer.Thresholds{
+			Known:   cfg.KnownThreshold,
+			Unknown: cfg.UnknownThreshold,
+		}),
+		Locker: locker,
+		RecordEvent: func(ctx context.Context, event guard.Event) error {
+			_, recordErr := faces.CreateGuardEvent(ctx, store.GuardEventInput{
+				Kind:           event.Kind,
+				Reason:         event.Reason,
+				KnownCount:     event.KnownCount,
+				UnknownCount:   event.UnknownCount,
+				BestSimilarity: event.BestSimilarity,
+				Image:          event.Image,
+				ImageMimeType:  event.ImageMimeType,
+			})
+			return recordErr
+		},
+	})
+}
+
+// issueAdminCredential seeds the first administrator. The password is taken
+// from FACE_RECOGNITION_ADMIN_PASSWORD or generated; a generated one is printed
+// exactly once and stored in a 0600 file beside the database so an operator who
+// missed the console can still find it. The file is deleted as soon as the
+// password is changed (see the users PATCH handler), which ends the credential's
+// lifetime; later boots stay silent because the database already has the admin.
+func issueAdminCredential(ctx context.Context, faces *store.Store, cfg config.Config, logger *slog.Logger) {
+	password := config.AdminPasswordOverride()
+	generated := password == ""
+	if generated {
+		randomPassword, err := bootstrap.GeneratePassword()
+		if err != nil {
+			// fail closed: seeding a guessable password would be worse than
+			// leaving the platform without an administrator
+			logger.Error("[server] generating the initial admin password failed", "error", err)
+			return
+		}
+		password = randomPassword
+	}
+	hash, err := authpkg.HashPassword(password)
+	if err != nil {
+		logger.Error("[server] hashing the initial admin password failed", "error", err)
+		return
+	}
+	if _, err := faces.CreateUser(ctx, bootstrap.AdminUsername, "管理员", hash, authpkg.AdminRole, true); err != nil {
+		logger.Error("[server] creating the bootstrap admin failed", "error", err)
+		return
+	}
+
+	credentialPath := ""
+	if generated {
+		var fileErr error
+		credentialPath, fileErr = bootstrap.WritePasswordFile(cfg.DBPath, password)
+		if fileErr != nil {
+			logger.Warn("[server] persisting the initial admin password failed",
+				"error", fileErr, "recover_from", "the console output below")
+		}
+	}
+	logger.Info("[server] bootstrap admin account created",
+		"username", bootstrap.AdminUsername, "password_file", credentialPath)
+
+	passwordLine := password
+	if !generated {
+		passwordLine = "见 FACE_RECOGNITION_ADMIN_PASSWORD"
+	}
+	fileLine := credentialPath
+	if fileLine == "" {
+		fileLine = "未写入（环境变量或写入失败，见上方日志）"
+	}
+	fmt.Fprintf(os.Stdout, `
+====================================================
+ 初始管理员已创建
+ 账号：admin
+ 密码：%s
+ 请立即登录并修改密码；修改后密码文件将自动删除
+ 密码文件：%s
+====================================================
+`, passwordLine, fileLine)
 }
 
 // classifyEngineError maps an engine startup failure to the stable reason

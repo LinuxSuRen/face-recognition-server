@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
+	"github.com/LinuxSuRen/face-recognition-server/internal/bootstrap"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	"github.com/LinuxSuRen/face-recognition-server/internal/liveness"
 	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
@@ -506,6 +507,13 @@ func (api *authAPI) updateUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新用户失败")
 		return
+	}
+	// the one-time initial credential ends with the first password change of
+	// the bootstrapped admin; deleting it afterwards must not fail the request
+	if update.Password != nil && user.Username == bootstrap.AdminUsername {
+		if removeErr := bootstrap.RemovePasswordFile(api.deps.Config.DBPath); removeErr != nil {
+			api.deps.Logger.Warn("[api] deleting the initial admin password file failed", "error", removeErr)
+		}
 	}
 	writeJSON(w, http.StatusOK, user)
 }

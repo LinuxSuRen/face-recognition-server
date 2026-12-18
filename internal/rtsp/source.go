@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"sync"
 	"time"
+
+	"github.com/LinuxSuRen/face-recognition-server/internal/jpegstream"
 )
 
 // frameFeed couples a producing source with diagnostics access.
@@ -14,33 +15,6 @@ type frameFeed struct {
 	// stderrTail returns the last bytes the source wrote to stderr so
 	// failures carry a reason (ffmpeg is run at warning log level).
 	stderrTail func() string
-}
-
-// tailBuffer keeps the last keep bytes written to it.
-type tailBuffer struct {
-	mu   sync.Mutex
-	data []byte
-	keep int
-}
-
-func newTailBuffer(keep int) *tailBuffer {
-	return &tailBuffer{keep: keep}
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	t.data = append(t.data, p...)
-	if len(t.data) > t.keep {
-		t.data = t.data[len(t.data)-t.keep:]
-	}
-	t.mu.Unlock()
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.data)
 }
 
 // ffmpegSource pulls an RTSP stream with ffmpeg and remuxes it to a
@@ -77,7 +51,7 @@ func (s *ffmpegSource) start(ctx context.Context) (frameFeed, error) {
 	if err != nil {
 		return frameFeed{}, fmt.Errorf("creating ffmpeg pipe: %w", err)
 	}
-	stderr := newTailBuffer(2048)
+	stderr := jpegstream.NewTailBuffer(2048)
 	command.Stderr = stderr
 	if err := command.Start(); err != nil {
 		return frameFeed{}, fmt.Errorf("starting ffmpeg: %w (is %s installed?)", err, s.binary)
@@ -87,12 +61,12 @@ func (s *ffmpegSource) start(ctx context.Context) (frameFeed, error) {
 	go func() {
 		defer close(frames)
 		defer stdout.Close()
-		scanner := &frameScanner{}
+		scanner := &jpegstream.Scanner{}
 		buffer := make([]byte, 64*1024)
 		for {
 			read, err := stdout.Read(buffer)
 			if read > 0 {
-				for _, frame := range scanner.feed(buffer[:read]) {
+				for _, frame := range scanner.Feed(buffer[:read]) {
 					select {
 					case frames <- frame:
 					case <-ctx.Done():

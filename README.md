@@ -38,6 +38,10 @@ images are stored with their 128-d normalized embeddings.
 - **RTSP enrollment**: the first qualified face requires a manual
   confirmation, then up to 5 samples are auto-collected with pose hints, a
   2-second minimum interval and similarity-based skipping.
+- **Screen guard** (屏幕守护): an optional background watch of one local
+  camera that **locks the desktop** when a face that is not enrolled stays
+  in front of it — with a trigger delay, a cooldown and an audited frame
+  snapshot per lock.
 - **External recognition API** with bearer tokens (scopes `verify`,
   `identify`, `enroll`) so other systems can add face login on top of this
   platform.
@@ -77,14 +81,21 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 ## Quick start
 
 ```bash
-# 1. download the ONNX models (~38 MB total, into ./models)
-./scripts/download-models.sh          # or scripts/download-models.ps1
-
-# 2. build & run (CGO + onnxruntime shared library + ffmpeg for RTSP)
+# 1. build & run (CGO + onnxruntime shared library + ffmpeg for RTSP)
 make build && ./bin/server
 
-# open http://localhost:8080 — the first boot creates the admin account
-# (password from FACE_RECOGNITION_ADMIN_PASSWORD or printed in the log)
+# 2. open http://localhost:8080 — the first boot creates the admin account
+# and prints its one-time password (see Initial admin credential)
+```
+
+The first boot also downloads the two ONNX models (~39 MB total) into
+`FACE_RECOGNITION_MODELS` (`./models`), verified against pinned SHA-256
+digests. For an air-gapped or pre-warmed deployment fetch them ahead of time
+and keep auto download off:
+
+```bash
+./scripts/download-models.sh          # or scripts/download-models.ps1
+FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD=disabled make build && ./bin/server
 ```
 
 Docker (the published image ships the web UI, the ONNX models, onnxruntime
@@ -105,7 +116,122 @@ release in one go.
 
 > The onnxruntime shared library version must match the one expected by
 > [onnxruntime_go](https://github.com/yalue/onnxruntime_go) (1.31.0 at the
-> time of writing). `ffmpeg` must be on `PATH` for RTSP features.
+> time of writing, i.e. C API version 31). `ffmpeg` must be on `PATH` for
+> RTSP features. Set `FACE_RECOGNITION_ORT_LIB` to the exact library file;
+> without it the loader looks for the platform name
+> (`libonnxruntime.dylib` on macOS, `libonnxruntime.so` on Linux,
+> `onnxruntime.dll` on Windows) in `./onnxruntime-lib/`, next to the binary
+> and the usual Homebrew/system library directories.
+>
+> macOS note: the official releases ship an arm64 dylib only. Apple Silicon
+> machines work once the path is set; **Intel Macs cannot run the engine** —
+> the newest Intel build is 1.23.2, whose C API version (23) predates the 31
+> this binding requests. Use the Linux container or a newer machine for local
+> inference there.
+
+## Screen guard (auto-lock)
+
+屏幕守护 watches one local camera in the background and locks the desktop
+when its **trigger condition** holds. Enroll first — faces under 我的人脸
+(platform account) and 人员与人脸 (employee library) are both trusted.
+
+How a lock happens:
+
+- the trigger condition is configurable (触发条件) and must hold for the
+  configured delay (default 3 s):
+
+  | 触发条件 | `trigger` | locks when |
+  | --- | --- | --- |
+  | 检测到未录入的人（默认） | `unknown_face` | a face that is nobody enrolled stays in view |
+  | 没有已录入的人在画面里 | `no_known_face` | nobody recognizable is in view — the owner left, whether the frame is empty or shows a stranger |
+  | 画面里完全没有脸 | `no_face` | the frame contains no face at all (tolerates a mis-recognition while the owner still sits there) |
+
+- in the default mode a recognized person disarms the guard, so a colleague
+  passing behind you does not lock the screen;
+- after a lock the guard cools down (default 30 s), so the condition staying
+  true cannot spam the lock screen;
+- every trigger is recorded under 屏幕守护 → 锁屏记录 together with the
+  frame that caused it (the audit trail keeps the newest 200 events).
+
+Enable it under **系统管理 → 屏幕守护** (admin only); the settings are
+stored in the database, so they survive restarts:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| 视频源 | `/dev/video0` | dropdown of the V4L2 cameras discovered on the host, plus 自定义 for `image:/path/photo.jpg` (still-picture self-test) or a manual device path |
+| 触发条件 | `unknown_face` | what arms the guard: `unknown_face`, `no_known_face` or `no_face` (see the table above) |
+| 触发延迟 | `3` s | how long the trigger condition must persist before locking |
+| 冷却时间 | `30` s | silent period after a lock |
+
+Requirements and caveats:
+
+- The server must run **on the machine whose screen should lock**, inside the
+  desktop session (it inherits `DISPLAY` / `DBUS_SESSION_BUS_ADDRESS` from
+  there). Locking a different machine from a remote server is out of scope.
+- A real camera is pulled with `ffmpeg` (`-f v4l2`); install it
+  (`sudo apt install ffmpeg`). Without a camera, `image:/absolute/photo.jpg`
+  replays a still picture so the whole chain — recognition → verdict →
+  lock → audit — can be validated on a laptop. Pair it with a stand-in lock
+  command to avoid locking your own screen:
+
+  ```bash
+  FACE_RECOGNITION_LOCK_COMMAND="printf locked > /tmp/guard-locked" ./bin/server
+  # then enable 屏幕守护 with 视频源 = image:/tmp/stranger.jpg and watch
+  # /tmp/guard-locked appear ~3 s later
+  ```
+
+- Locking uses the platform's own mechanism: GNOME's screensaver D-Bus
+  (`gdbus … org.gnome.ScreenSaver.Lock`, also used to detect an already
+  locked screen), `loginctl lock-session`, `xdg-screensaver lock` on Linux;
+  on macOS `CGSession -suspend` on macOS 10.12 and older, otherwise the
+  private `login.framework` primitive (`SACLockScreenImmediate`) invoked
+  through `python3` + `ctypes`, falling back to the System Events
+  Ctrl+Cmd+Q keystroke and finally `pmset displaysleepnow`; and
+  `LockWorkStation` on Windows. macOS 10.13+ removed `CGSession`, so the
+  python3 fallback is what makes the guard work on current Macs.
+  `FACE_RECOGNITION_LOCK_COMMAND` overrides the detection with any command
+  that returns once the screen is locked (used by tests and non-GNOME
+  compositors such as sway/Hyprland).
+- The guard needs the recognition engine (models + onnxruntime); without it
+  enabling returns 识别引擎未加载 instead of silently doing nothing.
+
+Docker: the published image ships ffmpeg and the models, but a container
+cannot lock the host screen out of the box. Mount the session bus and the
+camera, for example
+
+```bash
+docker run -d -p 8080:8080 -v face-data:/app/data \
+  --device /dev/video0:/dev/video0 \
+  -v /run/user/1000/bus:/run/user/1000/bus \
+  -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  ghcr.io/linuxsuren/face-recognition-server:latest
+```
+
+and set `FACE_RECOGNITION_LOCK_COMMAND` when the container user does not
+match the desktop session.
+
+## Initial admin credential
+
+There is no default password. The first boot (when the `users` table is still
+empty) seeds a single `admin` account whose password is:
+
+- taken from `FACE_RECOGNITION_ADMIN_PASSWORD` when set, or
+- generated with `crypto/rand` — 20 characters mixing upper case, lower case,
+  digits and symbols, with `0/O` and `1/l/I` excluded so it can be copied off
+  the screen safely.
+
+The generated password is available through exactly two channels, both
+one-time:
+
+1. a banner on the console of that first boot, and
+2. a `0600` file `initial-admin-password` next to the database
+   (`data/initial-admin-password` by default, so a container volume keeps it).
+
+Later boots are silent: the database is the source of truth, so an existing
+admin is never regenerated and the file is not re-printed. Changing the
+password (PATCH `/api/v1/users/{id}` on the `admin` account) deletes the file,
+which ends the credential's lifetime; store the new password in your own
+vault from then on.
 
 ## Configuration
 
@@ -114,12 +240,14 @@ release in one go.
 | `FACE_RECOGNITION_ADDR` | `:8080` | HTTP listen address; when the port is already in use the server logs a warning and drifts to a free OS-assigned port on the same host |
 | `FACE_RECOGNITION_DB` | `data/faces.sqlite3` | SQLite database file |
 | `FACE_RECOGNITION_MODELS` | `models` | directory with the ONNX models |
+| `FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD` | `enabled` | download missing ONNX models on boot (`disabled` for air-gapped hosts) |
 | `FACE_RECOGNITION_ORT_LIB` | platform default | path to the onnxruntime shared library |
 | `FACE_RECOGNITION_KNOWN_THRESHOLD` | `0.45` | cosine similarity for a known face |
 | `FACE_RECOGNITION_UNKNOWN_THRESHOLD` | `0.35` | below this a face is reported unknown |
 | `FACE_RECOGNITION_MAX_IMAGE_MB` | `10` | upload size limit in MB |
 | `FACE_RECOGNITION_AUTH` | `enabled` | session auth for management endpoints; `disabled` is the single-user escape hatch |
-| `FACE_RECOGNITION_ADMIN_PASSWORD` | random, logged once | bootstrap admin password on first boot |
+| `FACE_RECOGNITION_ADMIN_PASSWORD` | random, issued once | bootstrap admin password on first boot (no default password; the generated one is printed once and kept in `initial-admin-password`, 0600) |
+| `FACE_RECOGNITION_LOCK_COMMAND` | platform default | shell command the screen guard runs to lock the screen (see Screen guard) |
 | `FACE_RECOGNITION_OIDC_ISSUER` | — | OIDC issuer URL (e.g. home-gate); enables SSO |
 | `FACE_RECOGNITION_OIDC_CLIENT_ID` | — | OIDC client id |
 | `FACE_RECOGNITION_OIDC_CLIENT_SECRET` | — | OIDC client secret |
@@ -140,7 +268,7 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/auth/oauth/{start,callback}` | OIDC authorization-code + PKCE flow |
 | GET / POST / DELETE | `/api/v1/me/faces` | manage my bound login faces |
 | POST / GET | `/api/v1/users` | create / page platform users (admin) |
-| PATCH | `/api/v1/users/{id}` | rename, reset password, toggle, role (admin) |
+| PATCH | `/api/v1/users/{id}` | rename, reset password (deletes the bootstrap credential file), toggle, role (admin) |
 | POST / GET | `/api/v1/tokens` | issue (scope-picked) / list API tokens (admin) |
 | DELETE | `/api/v1/tokens/{id}` | revoke a token (admin) |
 | POST | `/api/v1/enroll` | bearer: enroll a face for a subject |
@@ -158,6 +286,12 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/rtsp/sessions/{id}/events` | SSE: state + analyzed frames |
 | POST | `/api/v1/rtsp/sessions/{id}/confirm` | confirm the first enrollment face |
 | DELETE | `/api/v1/rtsp/sessions/{id}` | stop the session |
+| GET | `/api/v1/guard/status` | screen guard state, camera verdict, configuration (admin) |
+| PUT | `/api/v1/guard/configuration` | enable/disable, video source, delay, cooldown (admin) |
+| POST | `/api/v1/guard/lock` | lock the screen now — the test button (admin) |
+| GET | `/api/v1/guard/frame` | newest camera frame as JPEG (admin) |
+| GET | `/api/v1/guard/events` | paged lock audit trail (admin) |
+| GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
 
 The UI communicates the same contract in Chinese; backend errors carry
 stable English `detail` phrases that the frontend maps to friendly copy.
@@ -174,6 +308,10 @@ internal/recognizer   matching (max-template cosine) + enrollment selection
 internal/store        SQLite registry (employees + face_templates)
 internal/api          HTTP handlers, SSE, RTSP enrollment controller
 internal/rtsp         ffmpeg subprocess, latest-frame sessions, events
+internal/guard        local screen guard: camera source, verdict debounce,
+                      cooldown, audit events, admin status
+internal/screenlock   platform lock commands and already-locked probe
+internal/jpegstream   shared JPEG frame scanner for ffmpeg pipes
 web/                  Vue 3 + Vite UI, embedded into the binary
 ```
 
@@ -192,6 +330,11 @@ go test -tags e2e ./internal/e2e/ -v              # boots the real binary:
                             # employee/sample/recognize over HTTP plus an
                             # RTSP loop (ffmpeg serves the sample photo)
 ```
+
+The `TestE2EScreenGuard*` cases also boot the real binary: they replay a
+still photo as the guard camera and set
+`FACE_RECOGNITION_LOCK_COMMAND` to a marker command, so they need neither a
+camera nor a desktop session.
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs five lanes: formatting/vet/unit
 tests, the web build, the CGO build with real-model integration tests, the

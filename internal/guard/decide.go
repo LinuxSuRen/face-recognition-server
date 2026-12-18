@@ -1,0 +1,105 @@
+package guard
+
+import "time"
+
+// Verdict is the analysis of one camera frame.
+type Verdict struct {
+	// Faces lists every detected face, largest first.
+	Faces []FaceInfo `json:"faces"`
+	// Known counts enrolled faces (trusted people).
+	Known int `json:"known"`
+	// Unknown counts faces that belong to nobody enrolled.
+	Unknown int `json:"unknown"`
+	// Unusable counts detected faces whose quality was too poor to compare.
+	Unusable int `json:"unusable"`
+}
+
+// FaceInfo is the display projection of one analyzed face.
+type FaceInfo struct {
+	// Status is known, unknown or unusable.
+	Status string `json:"status"`
+	// Name is the enrolled person for known faces.
+	Name string `json:"name,omitempty"`
+	// Similarity is the best enrolled match.
+	Similarity float64 `json:"similarity"`
+	// BBox is the face box in image coordinates (left, top, right, bottom).
+	BBox [4]float32 `json:"bbox_xyxy"`
+}
+
+// BestUnknownSimilarity is the closest miss among the unknown faces, kept on
+// the audit event so an admin can tell a near-miss from a total stranger.
+func (v Verdict) BestUnknownSimilarity() float64 {
+	best := 0.0
+	for _, face := range v.Faces {
+		if face.Status == "unknown" && face.Similarity > best {
+			best = face.Similarity
+		}
+	}
+	return best
+}
+
+// tracker accumulates how long the trigger condition has been observed and
+// enforces the cooldown between locks.
+type tracker struct {
+	// streakSince is when the current trigger streak started.
+	streakSince time.Time
+	// cooldownUntil suppresses repeated locks while the trigger persists.
+	cooldownUntil time.Time
+}
+
+// decision is the outcome of one verdict.
+type decision struct {
+	// Lock requests a lock now.
+	Lock bool
+	// Armed reports that the trigger condition is being timed (or cooling down).
+	Armed bool
+}
+
+// triggered reports whether this verdict keeps the streak alive for the
+// configured trigger mode.
+//
+//   - TriggerUnknownFace: a face that belongs to nobody enrolled is in view
+//     (the original stranger policy);
+//   - TriggerNoKnownFace: nobody recognizable is in view, no matter whether
+//     the frame shows a stranger or is empty ("the owner left");
+//   - TriggerNoFace: the frame contains no face at all, so a momentary
+//     mis-recognition of a sitting owner cannot lock the screen.
+func triggered(trigger string, v Verdict) bool {
+	switch trigger {
+	case TriggerNoFace:
+		return len(v.Faces) == 0
+	case TriggerNoKnownFace:
+		return v.Known == 0
+	default: // TriggerUnknownFace
+		return v.Known == 0 && v.Unknown > 0
+	}
+}
+
+// observe consumes one verdict and decides whether to lock.
+//
+// Rules, in order:
+//   - a verdict that does not satisfy the trigger mode disarms the guard: a
+//     recognized owner stops the absence modes, and any known face stops the
+//     stranger mode
+//   - a matching streak starts the timer; the lock fires once it lasts
+//     lockAfter seconds
+//   - after a lock the cooldown blocks further locks, so the condition staying
+//     true cannot spam the lock screen
+func (t *tracker) observe(v Verdict, now time.Time, lockAfter, cooldown time.Duration, trigger string) decision {
+	if !triggered(trigger, v) {
+		t.streakSince = time.Time{}
+		return decision{}
+	}
+	if t.streakSince.IsZero() {
+		t.streakSince = now
+	}
+	if now.Sub(t.streakSince) < lockAfter {
+		return decision{Armed: true}
+	}
+	if now.Before(t.cooldownUntil) {
+		return decision{Armed: true}
+	}
+	t.streakSince = time.Time{}
+	t.cooldownUntil = now.Add(cooldown)
+	return decision{Lock: true}
+}

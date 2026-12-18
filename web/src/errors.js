@@ -12,6 +12,7 @@ const copies = [
   ['exceeds the', '图片超过大小限制'],
   ['not a valid', '图片文件无法解析，请使用 JPEG、PNG 或 WebP 格式'],
   ['must be a JPEG', '请上传 JPEG、PNG 或 WebP 格式的图片'],
+  ['ffmpeg', '摄像头采集需要 ffmpeg：请在服务端安装后重启（Ubuntu: sudo apt install ffmpeg）'],
 ]
 
 export function friendlyError(error) {

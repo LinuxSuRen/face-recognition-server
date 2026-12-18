@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -146,5 +147,18 @@ func TestTemplateLifecycleAndMatchProjection(t *testing.T) {
 	}
 	if matches, err := store.ListMatchTemplates(ctx); err != nil || len(matches) != 0 {
 		t.Fatalf("templates must cascade with the employee: %v %+v", err, matches)
+	}
+}
+
+func TestOpenCreatesMissingParentDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "nested", "faces.sqlite3")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open must create the database directory: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database file must exist at %s: %v", path, err)
 	}
 }

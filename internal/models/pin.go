@@ -1,0 +1,15 @@
+package models
+
+// Pinned identity of the two OpenCV Zoo artifacts. The digests come from the
+// git-lfs pointers committed in opencv/opencv_zoo (oid sha256), which pin the
+// exact bytes independent of the CDN or mirror serving them, so a tampered or
+// rotated file is rejected instead of loaded.
+const (
+	// detectorSHA256 / detectorSize describe face_detection_yunet_2023mar.onnx.
+	detectorSHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+	detectorSize   = 232589
+
+	// recognizerSHA256 / recognizerSize describe face_recognition_sface_2021dec.onnx.
+	recognizerSHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+	recognizerSize   = 38696353
+)

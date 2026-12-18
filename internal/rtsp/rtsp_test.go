@@ -12,29 +12,6 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 )
 
-func TestFrameScannerHandlesSplitFramesAndGarbage(t *testing.T) {
-	frameA := []byte{0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9}
-	frameB := []byte{0xFF, 0xD8, 9, 8, 7, 6, 0xFF, 0xD9}
-	scanner := &frameScanner{}
-
-	frames := scanner.feed([]byte{0x00, 0x01})
-	if len(frames) != 0 {
-		t.Fatalf("garbage alone must yield no frames, got %d", len(frames))
-	}
-	frames = scanner.feed(frameA[:3])
-	if len(frames) != 0 {
-		t.Fatalf("partial frame must not be emitted, got %d", len(frames))
-	}
-	frames = scanner.feed(frameA[3:])
-	if len(frames) != 1 || !bytes.Equal(frames[0], frameA) {
-		t.Fatalf("frame A not recovered: %v", frames)
-	}
-	frames = scanner.feed(append(append([]byte{}, frameB...), frameA...))
-	if len(frames) != 2 || !bytes.Equal(frames[0], frameB) || !bytes.Equal(frames[1], frameA) {
-		t.Fatalf("back-to-back frames not recovered: %v", frames)
-	}
-}
-
 func testJPEG(t *testing.T, width, height int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, width, height))

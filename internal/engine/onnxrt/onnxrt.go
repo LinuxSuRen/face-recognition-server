@@ -30,24 +30,49 @@ func init() {
 }
 
 // initializeEnvironment loads the shared library exactly once. The library
-// path comes from LibraryPathEnv, falling back to the platform's usual
-// library name.
+// path comes from LibraryPathEnv, falling back to the platform's library name
+// (libonnxruntime.dylib on macOS, which the loader would otherwise miss).
 func initializeEnvironment() error {
 	envOnce.Do(func() {
 		libPath := os.Getenv(LibraryPathEnv)
 		if libPath == "" {
-			if runtime.GOOS == "windows" {
-				libPath = "onnxruntime.dll"
-			} else {
-				libPath = "libonnxruntime.so"
-			}
+			libPath = defaultLibraryPath()
 		}
 		ort.SetSharedLibraryPath(libPath)
 		if err := ort.InitializeEnvironment(ort.WithLogLevelWarning()); err != nil {
-			envErr = fmt.Errorf("initializing onnxruntime: %w", err)
+			envErr = fmt.Errorf("initializing onnxruntime: %w（dylib/so 未找到或版本不匹配，安装 onnxruntime 或用 %s 指定其路径）",
+				err, LibraryPathEnv)
 		}
 	})
 	return envErr
+}
+
+// defaultLibraryPath returns the platform library file name, preferring a copy
+// already installed in a conventional location so Homebrew and the official
+// release archive work without extra configuration.
+func defaultLibraryPath() string {
+	name := "libonnxruntime.so"
+	dirs := []string{"/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"}
+	switch runtime.GOOS {
+	case "darwin":
+		// macOS names it .dylib; the .so the loader used to try never exists
+		name = "libonnxruntime.dylib"
+		dirs = []string{"/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"}
+	case "windows":
+		name = "onnxruntime.dll"
+		dirs = nil
+	}
+	// a vendored copy next to the binary keeps deployments self-contained
+	if executable, err := os.Executable(); err == nil {
+		dirs = append([]string{filepath.Join(filepath.Dir(executable), "onnxruntime-lib"), "onnxruntime-lib"}, dirs...)
+	}
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return name
 }
 
 // ortEngine implements engine.Engine with two ONNX sessions.
