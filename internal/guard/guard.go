@@ -450,6 +450,25 @@ func (m *Manager) ManualLock(ctx context.Context) error {
 	return nil
 }
 
+// WakeDisplay wakes the display right now; it is the "test wake" button and
+// works with the guard disabled, which is how an admin verifies the mechanism
+// without locking the screen first.
+func (m *Manager) WakeDisplay(ctx context.Context) error {
+	if m.waker == nil {
+		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
+	}
+	if err := m.waker.Wake(ctx); err != nil {
+		m.record(Event{Kind: "wake_failed", Reason: "manual_test"})
+		return err
+	}
+	frame, _ := m.LatestFrame()
+	m.record(Event{Kind: "wake", Reason: "manual_test", Image: frame, ImageMimeType: "image/jpeg"})
+	if m.logger != nil {
+		m.logger.Info("[guard] display woken manually", "waker", m.waker.Describe())
+	}
+	return nil
+}
+
 // LatestFrame returns the newest analyzed-or-pending camera frame.
 func (m *Manager) LatestFrame() ([]byte, bool) {
 	m.mu.Lock()
@@ -631,6 +650,8 @@ type run struct {
 	lastLockAt     time.Time
 	lastLockReason string
 	lastWakeAt     time.Time
+	// lastWakeAttemptAt throttles retries after a failed wake
+	lastWakeAttemptAt time.Time
 	// wake state: one wake per lock episode, debounced by the trusted-face
 	// streak so a photo or a passer-by does not light the screen
 	wakeStreakSince time.Time

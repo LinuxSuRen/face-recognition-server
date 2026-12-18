@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,8 @@ func (w *fakeWaker) Wake(context.Context) error {
 	w.wakes++
 	return nil
 }
+
+var errWakeTest = errors.New("wake command failed")
 
 func (w *fakeWaker) count() int {
 	w.mu.Lock()
@@ -194,5 +197,66 @@ func TestGuardWakeSettingsRoundTrip(t *testing.T) {
 	loaded := LoadSettings(ctx, st)
 	if !loaded.WakeOnTrusted || loaded.WakeDelaySeconds != 3 || loaded.WakeCooldownSeconds != 90 {
 		t.Fatalf("wake settings did not survive the round trip: %+v", loaded)
+	}
+}
+
+func TestGuardWakeFailureIsAuditedOnce(t *testing.T) {
+	waker := &fakeWaker{err: errWakeTest}
+	sink := &eventSink{}
+	newWakeManager(t, Settings{WakeOnTrusted: true, WakeCooldownSeconds: 5},
+		Verdict{Known: 1, Faces: []FaceInfo{{Status: "known", Similarity: 0.9}}},
+		&fakeLocker{locked: true}, waker, sink)
+
+	waitFor(t, 5*time.Second, "the failed wake must be audited", func() bool {
+		for _, event := range sink.snapshot() {
+			if event.Kind == "wake_failed" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(600 * time.Millisecond)
+	failed := 0
+	for _, event := range sink.snapshot() {
+		if event.Kind == "wake_failed" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("a broken waker must not flood the audit trail, got %d failures", failed)
+	}
+	if waker.count() != 0 {
+		t.Fatalf("a failing waker must not count as a successful wake")
+	}
+}
+
+func TestGuardManualWake(t *testing.T) {
+	waker := &fakeWaker{}
+	sink := &eventSink{}
+	manager := New(Options{
+		Settings:    DefaultSettings(),
+		Analyzer:    staticAnalyzer(Verdict{}),
+		Locker:      &fakeLocker{},
+		Waker:       waker,
+		RecordEvent: sink.record,
+	})
+	if err := manager.WakeDisplay(context.Background()); err != nil {
+		t.Fatalf("manual wake: %v", err)
+	}
+	if waker.count() != 1 {
+		t.Fatalf("manual wake must call the waker once, got %d", waker.count())
+	}
+	events := sink.snapshot()
+	if len(events) != 1 || events[0].Kind != "wake" || events[0].Reason != "manual_test" {
+		t.Fatalf("manual wake must be audited: %+v", events)
+	}
+
+	noWaker := New(Options{
+		Settings: DefaultSettings(),
+		Analyzer: staticAnalyzer(Verdict{}),
+		Locker:   &fakeLocker{},
+	})
+	if err := noWaker.WakeDisplay(context.Background()); err == nil {
+		t.Fatalf("manual wake without a waker must fail")
 	}
 }

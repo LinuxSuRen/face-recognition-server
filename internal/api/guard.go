@@ -31,6 +31,7 @@ func registerGuardRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("GET /api/v1/guard/sources", api.sources)
 	mux.HandleFunc("PUT /api/v1/guard/configuration", api.updateConfiguration)
 	mux.HandleFunc("POST /api/v1/guard/lock", api.lock)
+	mux.HandleFunc("POST /api/v1/guard/wake", api.wake)
 	mux.HandleFunc("GET /api/v1/guard/frame", api.frame)
 	mux.HandleFunc("GET /api/v1/guard/events", api.listEvents)
 	mux.HandleFunc("GET /api/v1/guard/events/{id}/image", api.eventImage)
@@ -188,6 +189,17 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"wake_delay_seconds", settings.WakeDelaySeconds,
 		"wake_cooldown_seconds", settings.WakeCooldownSeconds)
 	writeJSON(w, http.StatusOK, api.manager.Status())
+}
+
+// wake wakes the display right now; it is the "test wake" button and still
+// works with the guard disabled, which is how the mechanism gets verified
+// without locking the screen first.
+func (api *guardAPI) wake(w http.ResponseWriter, r *http.Request) {
+	if err := api.manager.WakeDisplay(r.Context()); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"woke": true})
 }
 
 // lock locks the screen right now; it is the "test lock" button and still

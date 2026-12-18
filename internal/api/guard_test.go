@@ -355,3 +355,17 @@ func TestGuardWakeConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// TestGuardManualWake covers the "test wake" button: the API asks the waker
+// to light the display and reports success.
+func TestGuardManualWake(t *testing.T) {
+	handler, _, _, _, _ := guardTestServer(t)
+	recorder := doJSON(t, handler, http.MethodPost, "/api/v1/guard/wake", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("manual wake = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	payload := decodeBody(t, recorder)
+	if payload["woke"] != true {
+		t.Fatalf("manual wake response = %v", payload)
+	}
+}

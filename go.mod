@@ -3,6 +3,7 @@ module github.com/LinuxSuRen/face-recognition-server
 go 1.26.2
 
 require (
+	github.com/BurntSushi/xgb v0.0.0-20210121224620-deaf085860bc
 	github.com/yalue/onnxruntime_go v1.38.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.47.0

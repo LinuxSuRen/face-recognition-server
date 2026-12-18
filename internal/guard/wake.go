@@ -51,17 +51,32 @@ func (r *run) maybeWake(ctx context.Context, verdict Verdict, settings Settings,
 	}
 	streak := now.Sub(r.wakeStreakSince)
 	lastWake := r.lastWakeAt
+	lastAttempt := r.lastWakeAttemptAt
 	alreadyWoken := r.wokenSinceLock
 	r.mu.Unlock()
 
 	if alreadyWoken || streak < settings.wakeDelay() {
 		return
 	}
+	// the cooldown throttles both successful wakes and retries after a
+	// failure, so a broken wake command cannot flood the audit trail
 	if !lastWake.IsZero() && now.Sub(lastWake) < settings.wakeCooldown() {
 		return
 	}
+	if !lastAttempt.IsZero() && now.Sub(lastAttempt) < settings.wakeCooldown() {
+		return
+	}
+	r.mu.Lock()
+	r.lastWakeAttemptAt = now
+	r.mu.Unlock()
 	if err := r.manager.waker.Wake(ctx); err != nil {
 		r.setError("唤醒屏幕失败：" + err.Error())
+		r.manager.record(Event{
+			Kind: "wake_failed", Reason: "wake_on_trusted",
+			KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
+			BestSimilarity: bestKnownSimilarity(verdict),
+			Image:          frame, ImageMimeType: "image/jpeg",
+		})
 		return
 	}
 	r.mu.Lock()
