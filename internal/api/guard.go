@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -29,6 +31,7 @@ func registerGuardRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("GET /api/v1/guard/sources", api.sources)
 	mux.HandleFunc("PUT /api/v1/guard/configuration", api.updateConfiguration)
 	mux.HandleFunc("POST /api/v1/guard/lock", api.lock)
+	mux.HandleFunc("POST /api/v1/guard/wake", api.wake)
 	mux.HandleFunc("GET /api/v1/guard/frame", api.frame)
 	mux.HandleFunc("GET /api/v1/guard/events", api.listEvents)
 	mux.HandleFunc("GET /api/v1/guard/events/{id}/image", api.eventImage)
@@ -52,11 +55,16 @@ func (api *guardAPI) sources(w http.ResponseWriter, _ *http.Request) {
 // guardConfigurationPayload patches the guard settings; omitted fields keep
 // their current value.
 type guardConfigurationPayload struct {
-	Enabled          *bool   `json:"enabled"`
-	Source           *string `json:"source"`
-	LockAfterSeconds *int    `json:"lock_after_seconds"`
-	CooldownSeconds  *int    `json:"cooldown_seconds"`
-	Trigger          *string `json:"trigger"`
+	Enabled          *bool    `json:"enabled"`
+	Source           *string  `json:"source"`
+	LockAfterSeconds *int     `json:"lock_after_seconds"`
+	CooldownSeconds  *int     `json:"cooldown_seconds"`
+	Trigger          *string  `json:"trigger"`
+	TrustMode        *string  `json:"trust_mode"`
+	TrustedEmployees *[]int64 `json:"trusted_employee_ids"`
+	WakeOnTrusted    *bool    `json:"wake_on_trusted"`
+	WakeDelaySeconds *int     `json:"wake_delay_seconds"`
+	WakeCooldown     *int     `json:"wake_cooldown_seconds"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -82,6 +90,77 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.Trigger != nil {
 		settings.Trigger = *body.Trigger
 	}
+	if body.TrustMode != nil {
+		settings.TrustMode = *body.TrustMode
+	}
+	if body.TrustedEmployees != nil {
+		settings.TrustedEmployeeIDs = *body.TrustedEmployees
+	}
+	if body.WakeOnTrusted != nil {
+		settings.WakeOnTrusted = *body.WakeOnTrusted
+	}
+	if body.WakeDelaySeconds != nil {
+		settings.WakeDelaySeconds = *body.WakeDelaySeconds
+	}
+	if body.WakeCooldown != nil {
+		settings.WakeCooldownSeconds = *body.WakeCooldown
+	}
+	// validate explicitly provided values before normalization: silently
+	// replacing an out-of-range value with a default would hide admin typos
+	if body.Source != nil && strings.TrimSpace(*body.Source) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "视频源不能为空（示例：/dev/video0 或 image:/path/photo.jpg）")
+		return
+	}
+	if body.LockAfterSeconds != nil && (*body.LockAfterSeconds < 1 || *body.LockAfterSeconds > 60) {
+		writeError(w, http.StatusUnprocessableEntity, "触发延迟需在 1-60 秒之间")
+		return
+	}
+	if body.CooldownSeconds != nil && (*body.CooldownSeconds < 5 || *body.CooldownSeconds > 3600) {
+		writeError(w, http.StatusUnprocessableEntity, "冷却时间需在 5-3600 秒之间")
+		return
+	}
+	if body.Trigger != nil && !guard.ValidTrigger(*body.Trigger) {
+		writeError(w, http.StatusUnprocessableEntity,
+			"触发条件只支持 unknown_face（出现未授信的人）、no_known_face（画面中没有授信的人）或 no_face（画面无人）")
+		return
+	}
+	if body.WakeDelaySeconds != nil && (*body.WakeDelaySeconds < 1 || *body.WakeDelaySeconds > 10) {
+		writeError(w, http.StatusUnprocessableEntity, "唤醒延迟需在 1-10 秒之间")
+		return
+	}
+	if body.WakeCooldown != nil && (*body.WakeCooldown < 5 || *body.WakeCooldown > 300) {
+		writeError(w, http.StatusUnprocessableEntity, "唤醒冷却需在 5-300 秒之间")
+		return
+	}
+	if body.TrustMode != nil && !guard.ValidTrustMode(*body.TrustMode) {
+		writeError(w, http.StatusUnprocessableEntity,
+			"信任策略只支持 all（全部已录入人员）或 allowlist（仅指定员工名单）")
+		return
+	}
+	if body.TrustedEmployees != nil && body.TrustMode == nil &&
+		api.manager.Settings().TrustMode == guard.TrustModeAllowlist {
+		// the caller updates just the list; validate it against the enabled mode
+		settings.TrustMode = guard.TrustModeAllowlist
+	}
+	if settings.TrustMode == guard.TrustModeAllowlist {
+		if len(settings.TrustedEmployeeIDs) == 0 {
+			writeError(w, http.StatusUnprocessableEntity, "信任名单为空：请至少选择一名授信员工")
+			return
+		}
+		for _, id := range settings.TrustedEmployeeIDs {
+			employee, err := api.store.GetEmployee(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusUnprocessableEntity,
+					fmt.Sprintf("信任名单中的员工不存在（id=%d）", id))
+				return
+			}
+			if !employee.Enabled {
+				writeError(w, http.StatusUnprocessableEntity,
+					fmt.Sprintf("信任名单中的员工已停用（%s）", employee.Name))
+				return
+			}
+		}
+	}
 	settings = settings.Normalized()
 	if err := settings.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -103,8 +182,24 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	api.logger.Info("[guard] settings updated",
 		"enabled", settings.Enabled, "source", settings.Source,
 		"lock_after_seconds", settings.LockAfterSeconds,
-		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger)
+		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger,
+		"trust_mode", settings.TrustMode,
+		"trusted_employees", len(settings.TrustedEmployeeIDs),
+		"wake_on_trusted", settings.WakeOnTrusted,
+		"wake_delay_seconds", settings.WakeDelaySeconds,
+		"wake_cooldown_seconds", settings.WakeCooldownSeconds)
 	writeJSON(w, http.StatusOK, api.manager.Status())
+}
+
+// wake wakes the display right now; it is the "test wake" button and still
+// works with the guard disabled, which is how the mechanism gets verified
+// without locking the screen first.
+func (api *guardAPI) wake(w http.ResponseWriter, r *http.Request) {
+	if err := api.manager.WakeDisplay(r.Context()); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"woke": true})
 }
 
 // lock locks the screen right now; it is the "test lock" button and still

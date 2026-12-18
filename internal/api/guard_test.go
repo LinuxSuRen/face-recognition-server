@@ -34,6 +34,21 @@ func (l *testLocker) Lock(context.Context) error {
 
 func (l *testLocker) Locked(context.Context) (bool, bool) { return false, true }
 
+// testWaker records wake requests instead of touching the display.
+type testWaker struct {
+	mu    sync.Mutex
+	wakes int
+}
+
+func (w *testWaker) Describe() string { return "test-waker" }
+
+func (w *testWaker) Wake(context.Context, bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wakes++
+	return nil
+}
+
 func (l *testLocker) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -62,6 +77,7 @@ func guardTestServer(t *testing.T) (http.Handler, *guard.Manager, *store.Store, 
 			return guard.Verdict{}, nil
 		},
 		Locker: locker,
+		Waker:  &testWaker{},
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, err := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind: event.Kind, Reason: event.Reason,
@@ -235,5 +251,121 @@ func TestGuardRoutesRequireAdminWhenAuthIsOn(t *testing.T) {
 	recorder := doJSON(t, router, http.MethodGet, "/api/v1/guard/status", nil)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("guard status without a session must be 401, got %d", recorder.Code)
+	}
+}
+
+// TestGuardTrustConfiguration covers the admin trust allowlist: only selected
+// employees count as trusted, and invalid selections are rejected.
+func TestGuardTrustConfiguration(t *testing.T) {
+	handler, manager, faces, _, photo := guardTestServer(t)
+	ctx := context.Background()
+	trusted, err := faces.CreateEmployee(ctx, "E100", "张三", "巡检班", true)
+	if err != nil {
+		t.Fatalf("creating trusted employee: %v", err)
+	}
+	disabled, err := faces.CreateEmployee(ctx, "E101", "离职", "", false)
+	if err != nil {
+		t.Fatalf("creating disabled employee: %v", err)
+	}
+
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo,
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(trusted.ID)},
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.Settings().TrustMode != guard.TrustModeAllowlist {
+		t.Fatalf("trust mode not applied: %+v", manager.Settings())
+	}
+	if ids := manager.Settings().TrustedEmployeeIDs; len(ids) != 1 || ids[0] != trusted.ID {
+		t.Fatalf("trusted ids not applied: %v", ids)
+	}
+	status := decodeBody(t, recorder)
+	if status["trust_mode"] != "allowlist" {
+		t.Fatalf("status must expose the trust mode: %v", status)
+	}
+
+	// explicit rejections
+	for _, body := range []map[string]any{
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{}},
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{float64(99999)}},
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{float64(disabled.ID)}},
+		{"enabled": true, "trust_mode": "nobody"},
+	} {
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body %v must be rejected with 422, got %d: %s",
+				body, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	// switching back to "all" keeps the list for a later switch but trusts
+	// every enrolled person again
+	recorder = doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":    true,
+		"trust_mode": "all",
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("trust mode all = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.Settings().TrustMode != guard.TrustModeAll {
+		t.Fatalf("trust mode all not applied: %+v", manager.Settings())
+	}
+}
+
+// TestGuardWakeConfiguration covers the wake-on-trusted settings: the wake
+// delay/cooldown are bounded and the status exposes the detected waker.
+func TestGuardWakeConfiguration(t *testing.T) {
+	handler, manager, _, _, photo := guardTestServer(t)
+
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"wake_on_trusted":       true,
+		"wake_delay_seconds":    3,
+		"wake_cooldown_seconds": 45,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("wake configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !manager.Settings().WakeOnTrusted || manager.Settings().WakeDelaySeconds != 3 {
+		t.Fatalf("wake settings not applied: %+v", manager.Settings())
+	}
+	status := decodeBody(t, recorder)
+	if status["wake_on_trusted"] != true {
+		t.Fatalf("status must expose wake_on_trusted: %v", status)
+	}
+	if status["waker"] != "test-waker" {
+		t.Fatalf("status must expose the wake mechanism: %v", status)
+	}
+
+	for _, body := range []map[string]any{
+		{"enabled": true, "wake_delay_seconds": 0},
+		{"enabled": true, "wake_delay_seconds": 11},
+		{"enabled": true, "wake_cooldown_seconds": 4},
+		{"enabled": true, "wake_cooldown_seconds": 301},
+	} {
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body %v must be rejected with 422, got %d: %s",
+				body, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+// TestGuardManualWake covers the "test wake" button: the API asks the waker
+// to light the display and reports success.
+func TestGuardManualWake(t *testing.T) {
+	handler, _, _, _, _ := guardTestServer(t)
+	recorder := doJSON(t, handler, http.MethodPost, "/api/v1/guard/wake", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("manual wake = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	payload := decodeBody(t, recorder)
+	if payload["woke"] != true {
+		t.Fatalf("manual wake response = %v", payload)
 	}
 }

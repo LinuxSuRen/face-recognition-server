@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -30,49 +31,101 @@ func init() {
 }
 
 // initializeEnvironment loads the shared library exactly once. The library
-// path comes from LibraryPathEnv, falling back to the platform's library name
-// (libonnxruntime.dylib on macOS, which the loader would otherwise miss).
+// path comes from LibraryPathEnv, falling back to the candidates discovered by
+// resolveLibraryPath; the error names every path that was tried so a missing
+// file is never mistaken for a version mismatch.
 func initializeEnvironment() error {
 	envOnce.Do(func() {
-		libPath := os.Getenv(LibraryPathEnv)
-		if libPath == "" {
-			libPath = defaultLibraryPath()
-		}
+		libPath, searched := resolveLibraryPath()
 		ort.SetSharedLibraryPath(libPath)
 		if err := ort.InitializeEnvironment(ort.WithLogLevelWarning()); err != nil {
-			envErr = fmt.Errorf("initializing onnxruntime: %w（dylib/so 未找到或版本不匹配，安装 onnxruntime 或用 %s 指定其路径）",
-				err, LibraryPathEnv)
+			envErr = fmt.Errorf(
+				"initializing onnxruntime: %w（未找到可用的 onnxruntime 共享库；已尝试：%s。执行 make ort 下载匹配版本，或用 %s 指定共享库路径）",
+				err, strings.Join(searched, ", "), LibraryPathEnv)
 		}
 	})
 	return envErr
 }
 
-// defaultLibraryPath returns the platform library file name, preferring a copy
-// already installed in a conventional location so Homebrew and the official
-// release archive work without extra configuration.
-func defaultLibraryPath() string {
-	name := "libonnxruntime.so"
-	dirs := []string{"/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"}
-	switch runtime.GOOS {
+// libraryNameFor returns the platform shared library file name.
+func libraryNameFor(goos string) string {
+	switch goos {
 	case "darwin":
-		// macOS names it .dylib; the .so the loader used to try never exists
-		name = "libonnxruntime.dylib"
-		dirs = []string{"/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"}
+		return "libonnxruntime.dylib"
 	case "windows":
-		name = "onnxruntime.dll"
-		dirs = nil
+		return "onnxruntime.dll"
+	default:
+		return "libonnxruntime.so"
 	}
-	// a vendored copy next to the binary keeps deployments self-contained
-	if executable, err := os.Executable(); err == nil {
-		dirs = append([]string{filepath.Join(filepath.Dir(executable), "onnxruntime-lib"), "onnxruntime-lib"}, dirs...)
+}
+
+// libraryCandidates lists the paths tried when LibraryPathEnv is unset, most
+// specific first: a vendored copy next to the binary, ./onnxruntime-lib (what
+// `make ort` links), every third_party/onnxruntime-*/lib archive, the usual
+// system directories and finally the bare name so the dynamic loader's own
+// search still applies.
+func libraryCandidates(goos, executableDir, workingDir string) []string {
+	name := libraryNameFor(goos)
+	dirs := make([]string, 0, 8)
+	if executableDir != "" {
+		dirs = append(dirs, filepath.Join(executableDir, "onnxruntime-lib"))
 	}
+	if workingDir != "" {
+		dirs = append(dirs, filepath.Join(workingDir, "onnxruntime-lib"))
+	}
+	for _, root := range []string{workingDir, executableDir} {
+		if root == "" {
+			continue
+		}
+		matches, err := filepath.Glob(filepath.Join(root, "third_party", "onnxruntime-*", "lib"))
+		if err != nil {
+			continue
+		}
+		dirs = append(dirs, matches...)
+	}
+	switch goos {
+	case "darwin":
+		dirs = append(dirs, "/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib")
+	case "windows":
+		// no conventional install directory; the env override is the way
+	default:
+		dirs = append(dirs, "/usr/lib", "/usr/local/lib",
+			"/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu")
+	}
+	candidates := make([]string, 0, len(dirs)+1)
 	for _, dir := range dirs {
-		candidate := filepath.Join(dir, name)
+		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	return append(candidates, name)
+}
+
+// resolveLibraryPath returns the library path to load plus the candidate list
+// used for diagnostics. The env override always wins.
+func resolveLibraryPath() (string, []string) {
+	if configured := strings.TrimSpace(os.Getenv(LibraryPathEnv)); configured != "" {
+		return configured, []string{configured}
+	}
+	workingDir, _ := os.Getwd()
+	executableDir := ""
+	if executable, err := os.Executable(); err == nil {
+		executableDir = filepath.Dir(executable)
+	}
+	candidates := libraryCandidates(runtime.GOOS, executableDir, workingDir)
+	if found := firstExisting(candidates); found != "" {
+		return found, candidates
+	}
+	// last resort: let the platform loader search its own paths
+	return libraryNameFor(runtime.GOOS), candidates
+}
+
+// firstExisting returns the first regular file among candidates, or "".
+func firstExisting(candidates []string) string {
+	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate
 		}
 	}
-	return name
+	return ""
 }
 
 // ortEngine implements engine.Engine with two ONNX sessions.

@@ -28,6 +28,9 @@ type Config struct {
 	UnknownThreshold float64
 	// MaxImageBytes bounds uploaded recognition/enrollment images.
 	MaxImageBytes int64
+	// ServerCameraLogin decides which clients may use the server's camera
+	// for face login (the camera is owned by the guard process).
+	ServerCameraLogin ServerCameraLogin
 }
 
 // Load reads the configuration from environment variables, applying defaults
@@ -42,6 +45,7 @@ func Load() Config {
 		KnownThreshold:     envFloat("FACE_RECOGNITION_KNOWN_THRESHOLD", 0.45),
 		UnknownThreshold:   envFloat("FACE_RECOGNITION_UNKNOWN_THRESHOLD", 0.35),
 		MaxImageBytes:      int64(envFloat("FACE_RECOGNITION_MAX_IMAGE_MB", 10) * 1024 * 1024),
+		ServerCameraLogin:  LoadServerCameraLogin(),
 	}
 }
 

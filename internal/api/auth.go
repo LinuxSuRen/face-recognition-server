@@ -23,18 +23,24 @@ type authAPI struct {
 	deps Deps
 	auth *auth.Service
 	oidc *auth.OIDCClient
+	// cameraLoginLimiter throttles server-camera face login attempts.
+	cameraLoginLimiter *loginAttemptLimiter
 }
 
 func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 	api := &authAPI{
-		deps: deps,
-		auth: &auth.Service{Store: deps.Store},
-		oidc: auth.NewOIDCClient(deps.OIDC),
+		deps:               deps,
+		auth:               &auth.Service{Store: deps.Store},
+		oidc:               auth.NewOIDCClient(deps.OIDC),
+		cameraLoginLimiter: newLoginAttemptLimiter(),
 	}
 	mux.HandleFunc("POST /api/v1/auth/login", api.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", api.logout)
 	mux.HandleFunc("GET /api/v1/auth/session", api.session)
 	mux.HandleFunc("POST /api/v1/auth/face-login", api.faceLogin)
+	mux.HandleFunc("GET /api/v1/auth/camera", api.cameraStatus)
+	mux.HandleFunc("GET /api/v1/auth/camera/frame", api.cameraFrame)
+	mux.HandleFunc("POST /api/v1/auth/face-login/capture", api.faceLoginCapture)
 	mux.HandleFunc("GET /api/v1/auth/oauth/start", api.oauthStart)
 	mux.HandleFunc("GET /api/v1/auth/oauth/callback", api.oauthCallback)
 
@@ -895,6 +901,12 @@ func (api *authAPI) getSettings(w http.ResponseWriter, r *http.Request) {
 	if _, exists := settings["liveness_threshold"]; !exists {
 		settings["liveness_threshold"] = 0.3
 	}
+	if _, exists := settings["stranger_tracking"]; !exists {
+		settings["stranger_tracking"] = true
+	}
+	if _, exists := settings["stranger_promotion_count"]; !exists {
+		settings["stranger_promotion_count"] = float64(recognizer.DefaultStrangerPromotionCount)
+	}
 	writeJSON(w, http.StatusOK, settings)
 }
 
@@ -914,6 +926,16 @@ func (api *authAPI) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if value, exists := body["liveness_threshold"]; exists {
 		if threshold, ok := value.(float64); ok && threshold >= 0 && threshold <= 1 {
 			allowed["liveness_threshold"] = threshold
+		}
+	}
+	if value, exists := body["stranger_tracking"]; exists {
+		if enabled, ok := value.(bool); ok {
+			allowed["stranger_tracking"] = enabled
+		}
+	}
+	if value, exists := body["stranger_promotion_count"]; exists {
+		if count, ok := value.(float64); ok && count >= 2 && count <= 20 {
+			allowed["stranger_promotion_count"] = int(count)
 		}
 	}
 	if len(allowed) == 0 {

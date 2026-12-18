@@ -45,10 +45,16 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	if err != nil {
 		return Verdict{}, err
 	}
+	// only the configured trust set may be recognised as "known": with an
+	// allowlist everybody else is a stranger for the guard
+	policy := LoadTrustPolicy(ctx, a.store)
 	version := a.engine.ModelVersion()
 	index := make([]recognizer.Template, 0, len(templates))
 	for _, template := range templates {
 		if template.ModelVersion != version || len(template.Embedding) == 0 {
+			continue
+		}
+		if policy.IsAllowlist() && !policy.Trusts(template.EmployeeID) {
 			continue
 		}
 		index = append(index, recognizer.Template{

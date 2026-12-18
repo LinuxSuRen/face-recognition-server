@@ -4,6 +4,7 @@
 #   make dev-build dev-test
 #
 # Full build with the ONNX Runtime engine (requires a C compiler + onnxruntime):
+#   make ort        # download the matching onnxruntime shared library once
 #   make build
 #
 # Frontend:
@@ -12,8 +13,14 @@
 GO ?= go
 WEB_DIR ?= web
 MODELS_DIR ?= models
+ORT_VERSION ?= 1.31.0
 
-.PHONY: build build-nocgo test test-nocgo vet web-install web-build models clean
+.PHONY: build build-nocgo test test-nocgo vet web-install web-build models ort clean
+
+## ort: fetch the onnxruntime shared library expected by onnxruntime_go
+## (unpacks the pinned release into third_party and links ./onnxruntime-lib)
+ort:
+	ONNXRUNTIME_VERSION=$(ORT_VERSION) ./scripts/download-onnxruntime.sh
 
 ## build: full server binary with the ONNX Runtime engine (CGO required)
 build:
@@ -46,4 +53,4 @@ models:
 	./scripts/download-models.sh $(MODELS_DIR)
 
 clean:
-	rm -rf bin $(WEB_DIR)/dist
+	rm -rf bin $(WEB_DIR)/dist onnxruntime-lib

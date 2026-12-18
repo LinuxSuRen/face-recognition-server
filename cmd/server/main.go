@@ -160,6 +160,10 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 	if err != nil {
 		logger.Warn("[server] screen lock mechanism unavailable", "reason", err.Error())
 	}
+	waker, err := screenlock.DetectWaker()
+	if err != nil {
+		logger.Warn("[server] display wake mechanism unavailable", "reason", err.Error())
+	}
 	return guard.New(guard.Options{
 		Logger:   logger,
 		Settings: guard.LoadSettings(context.Background(), faces),
@@ -168,6 +172,7 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 			Unknown: cfg.UnknownThreshold,
 		}),
 		Locker: locker,
+		Waker:  waker,
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, recordErr := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind:           event.Kind,

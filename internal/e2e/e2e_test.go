@@ -687,3 +687,225 @@ func waitForPath(t *testing.T, path string, timeout time.Duration) bool {
 	}
 	return false
 }
+
+// TestE2EServerCameraLoginClassification verifies the login page can tell
+// when the server camera cannot serve frames: a still-picture self-test
+// source must be advertised as unavailable and refused, with actionable copy.
+func TestE2EServerCameraLoginClassification(t *testing.T) {
+	server := startServer(t)
+
+	status, camera := getJSON(t, server, "/api/v1/auth/camera")
+	if status != http.StatusOK {
+		t.Fatalf("camera status = %d", status)
+	}
+	if camera["allowed"] != true {
+		t.Fatalf("the loopback e2e client must be allowed: %v", camera)
+	}
+	if _, ok := camera["available"].(bool); !ok {
+		t.Fatalf("camera status needs an availability flag: %v", camera)
+	}
+	if camera["liveness_enabled"] != false {
+		t.Fatalf("liveness should be off by default: %v", camera)
+	}
+
+	// a self-test still picture is not a camera: server-camera login must be
+	// refused and the UI falls back to the browser camera
+	photo := writeSamplePhoto(t)
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration",
+		map[string]any{
+			"enabled":            true,
+			"source":             "image:" + photo,
+			"lock_after_seconds": 60,
+			"cooldown_seconds":   60,
+		})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard = %d: %v", status, payload)
+	}
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+
+	status, camera = getJSON(t, server, "/api/v1/auth/camera")
+	if status != http.StatusOK {
+		t.Fatalf("camera status after enable = %d", status)
+	}
+	if camera["available"] != false {
+		t.Fatalf("a self-test source must not offer server-camera login: %v", camera)
+	}
+	if kind, _ := camera["source_kind"].(string); kind != "image" {
+		t.Fatalf("source kind = %v, want image", camera["source_kind"])
+	}
+	if reason, _ := camera["reason"].(string); reason == "" {
+		t.Fatalf("unavailable camera needs a reason: %v", camera)
+	}
+
+	status, reject := postJSON(t, server, "POST", "/api/v1/auth/face-login/capture", map[string]any{})
+	if status != http.StatusConflict {
+		t.Fatalf("capture on a self-test source = %d: %v", status, reject)
+	}
+	if detail, _ := reject["detail"].(string); detail == "" {
+		t.Fatalf("rejection needs a user-facing detail: %v", reject)
+	}
+
+	status, _ = getJSON(t, server, "/api/v1/auth/camera/frame")
+	if status != http.StatusConflict {
+		t.Fatalf("preview on a self-test source = %d", status)
+	}
+}
+
+// TestE2EScreenGuardAllowlist verifies the trust allowlist end to end: an
+// employee outside the list is a stranger and arms the "no trusted person"
+// trigger, while a selected employee keeps the screen unlocked.
+func TestE2EScreenGuardAllowlist(t *testing.T) {
+	// phase 1: the camera sees the enrolled employee, but the allowlist names
+	// somebody else, so nobody trusted is in view -> lock
+	marker := filepath.Join(t.TempDir(), "locked-untrusted")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	if _, err := createEmployeeWithSample(t, server, "E2E-TRUSTED", "受信员工"); err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	outsiderID := createEmployeeOnly(t, server, "E2E-OUTSIDER", "清单外员工")
+
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo,
+		"lock_after_seconds":   1,
+		"cooldown_seconds":     60,
+		"trigger":              "no_known_face",
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(outsiderID)},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %v", status, payload)
+	}
+	if !waitForPath(t, marker, 30*time.Second) {
+		t.Fatalf("an employee outside the allowlist must be treated as a stranger; status: %v",
+			guardStatus(t, server))
+	}
+
+	// phase 2: fresh server, the allowlist contains the enrolled employee, so
+	// a trusted person is in view and the guard stays quiet
+	marker2 := filepath.Join(t.TempDir(), "locked-trusted")
+	server2 := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker2)
+	t.Cleanup(func() {
+		postJSON(t, server2, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo2 := writeSamplePhoto(t)
+	trustedID, err := createEmployeeWithSample(t, server2, "E2E-TRUSTED2", "受信员工2")
+	if err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	status, payload = postJSON(t, server2, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo2,
+		"lock_after_seconds":   1,
+		"cooldown_seconds":     60,
+		"trigger":              "no_known_face",
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(trustedID)},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %v", status, payload)
+	}
+	time.Sleep(8 * time.Second)
+	if _, statErr := os.Stat(marker2); statErr == nil {
+		t.Fatalf("the allowlisted employee must keep the screen unlocked; status: %v",
+			guardStatus(t, server2))
+	}
+	status, page := getJSON(t, server2, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	if total, ok := page["total"].(float64); ok && total != 0 {
+		t.Fatalf("no guard events expected while a trusted employee is in view: %v", page)
+	}
+}
+
+// createEmployeeWithSample creates an employee and enrolls the shared sample
+// photo under it.
+func createEmployeeWithSample(t *testing.T, server *serverProcess, employeeNo, name string) (int64, error) {
+	t.Helper()
+	status, employee := postJSON(t, server, "POST", "/api/v1/faces/employees",
+		map[string]any{"employee_no": employeeNo, "name": name})
+	if status != http.StatusCreated {
+		return 0, fmt.Errorf("create employee %s = %d: %v", employeeNo, status, employee)
+	}
+	id := int64(employee["id"].(float64))
+	status, sample := postFile(t, server,
+		fmt.Sprintf("/api/v1/faces/employees/%d/samples", id), "file", sampleImg)
+	if status != http.StatusCreated {
+		return 0, fmt.Errorf("sample upload for %s = %d: %v", employeeNo, status, sample)
+	}
+	return id, nil
+}
+
+// createEmployeeOnly creates an employee without any face sample.
+func createEmployeeOnly(t *testing.T, server *serverProcess, employeeNo, name string) int64 {
+	t.Helper()
+	status, employee := postJSON(t, server, "POST", "/api/v1/faces/employees",
+		map[string]any{"employee_no": employeeNo, "name": name})
+	if status != http.StatusCreated {
+		t.Fatalf("create employee %s = %d: %v", employeeNo, status, employee)
+	}
+	return int64(employee["id"].(float64))
+}
+
+// TestE2EScreenGuardWakesForTrustedFace verifies the wake-on-trusted policy:
+// the guard locks for a stranger, then the person is enrolled (the camera now
+// sees a trusted face) and the guard must wake the locked display.
+func TestE2EScreenGuardWakesForTrustedFace(t *testing.T) {
+	lockMarker := filepath.Join(t.TempDir(), "locked")
+	wakeMarker := filepath.Join(t.TempDir(), "woke")
+	server := startServerWithEnv(t,
+		"FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+lockMarker,
+		"FACE_RECOGNITION_WAKE_COMMAND=printf woke > "+wakeMarker,
+	)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"lock_after_seconds":    1,
+		"cooldown_seconds":      60,
+		"trigger":               "unknown_face",
+		"wake_on_trusted":       true,
+		"wake_delay_seconds":    1,
+		"wake_cooldown_seconds": 5,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard with wake = %d: %v", status, payload)
+	}
+	if !waitForPath(t, lockMarker, 30*time.Second) {
+		t.Fatalf("the unknown face must lock the screen; status: %v", guardStatus(t, server))
+	}
+
+	// enroll the person in front of the camera: the guard must now wake the
+	// locked display instead of staying dark
+	if _, err := createEmployeeWithSample(t, server, "E2E-WAKE", "受信员工"); err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	if !waitForPath(t, wakeMarker, 30*time.Second) {
+		t.Fatalf("the trusted face must wake the display; status: %v", guardStatus(t, server))
+	}
+
+	status, page := getJSON(t, server, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	found := false
+	for _, item := range page["data"].([]any) {
+		event, ok := item.(map[string]any)
+		if ok && event["kind"] == "wake" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a wake must be audited: %v", page)
+	}
+}

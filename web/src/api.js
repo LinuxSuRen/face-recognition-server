@@ -151,7 +151,19 @@ export const guardApi = {
   lock() {
     return request('/api/v1/guard/lock', {method: 'POST'})
   },
+  wake() {
+    return request('/api/v1/guard/wake', {method: 'POST'})
+  },
   listEvents(params) {
     return request(`/api/v1/guard/events${queryString(params)}`)
+  },
+}
+
+export const authApi = {
+  cameraStatus() {
+    return request('/api/v1/auth/camera')
+  },
+  serverFaceLogin() {
+    return request('/api/v1/auth/face-login/capture', {method: 'POST'})
   },
 }

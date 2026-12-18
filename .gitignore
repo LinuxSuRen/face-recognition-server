@@ -15,7 +15,7 @@ internal/httpui/dist/*
 
 # Local third-party artifacts (onnxruntime archive for CGO builds)
 third_party/
-/onnxruntime-lib/
+/onnxruntime-lib
 
 # Node
 web/node_modules/
