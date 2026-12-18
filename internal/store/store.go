@@ -34,14 +34,18 @@ var (
 
 // Employee is one staff profile row.
 type Employee struct {
-	ID          int64  `json:"id"`
-	EmployeeNo  string `json:"employee_no"`
-	Name        string `json:"name"`
-	Department  string `json:"department"`
-	Enabled     bool   `json:"enabled"`
-	SampleCount int    `json:"sample_count"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	ID         int64  `json:"id"`
+	EmployeeNo string `json:"employee_no"`
+	Name       string `json:"name"`
+	Department string `json:"department"`
+	Enabled    bool   `json:"enabled"`
+	// AutoEnrolled marks profiles created by the stranger tracker. The screen
+	// guard does not trust them: a stranger seen a few times must not become
+	// an allowed person in front of the locked screen.
+	AutoEnrolled bool   `json:"auto_enrolled"`
+	SampleCount  int    `json:"sample_count"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // Template is one enrolled face sample.
@@ -139,6 +143,7 @@ CREATE TABLE IF NOT EXISTS employees (
     name TEXT NOT NULL,
     department TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
+    auto_enrolled INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -243,6 +248,43 @@ CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
 		// Open adds the database path; keeping this bare avoids duplication.
 		return err
 	}
+	// CREATE TABLE IF NOT EXISTS never touches existing databases, so columns
+	// added after the first release need an explicit upgrade step.
+	if err := s.ensureColumn("employees", "auto_enrolled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureColumn adds a column to an existing table when it is missing.
+func (s *Store) ensureColumn(table, column, definition string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return fmt.Errorf("inspecting table %s: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid          int
+			name         string
+			columnType   string
+			notNull      int
+			defaultValue sql.NullString
+			primaryKey   int
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return fmt.Errorf("inspecting table %s: %w", table, err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("inspecting table %s: %w", table, err)
+	}
+	if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition); err != nil {
+		return fmt.Errorf("adding column %s.%s: %w", table, column, err)
+	}
 	return nil
 }
 
@@ -295,7 +337,7 @@ func (s *Store) ListEmployees(ctx context.Context, filter EmployeeFilter) ([]Emp
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.created_at, e.updated_at,
+		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.auto_enrolled, e.created_at, e.updated_at,
 		       COUNT(t.id) AS sample_count
 		FROM employees e
 		LEFT JOIN face_templates t ON t.employee_id = e.id
@@ -313,7 +355,7 @@ func (s *Store) ListEmployees(ctx context.Context, filter EmployeeFilter) ([]Emp
 // GetEmployee returns one profile or ErrNotFound.
 func (s *Store) GetEmployee(ctx context.Context, id int64) (*Employee, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.created_at, e.updated_at,
+		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.auto_enrolled, e.created_at, e.updated_at,
 		       COUNT(t.id) AS sample_count
 		FROM employees e
 		LEFT JOIN face_templates t ON t.employee_id = e.id
@@ -337,7 +379,7 @@ func (s *Store) GetEmployee(ctx context.Context, id int64) (*Employee, error) {
 // subject identifier).
 func (s *Store) GetEmployeeByNo(ctx context.Context, employeeNo string) (*Employee, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.created_at, e.updated_at,
+		SELECT e.id, e.employee_no, e.name, e.department, e.enabled, e.auto_enrolled, e.created_at, e.updated_at,
 		       COUNT(t.id) AS sample_count
 		FROM employees e
 		LEFT JOIN face_templates t ON t.employee_id = e.id
@@ -363,7 +405,7 @@ func scanEmployees(rows *sql.Rows, total int) ([]Employee, int, error) {
 		var item Employee
 		var department sql.NullString
 		if err := rows.Scan(&item.ID, &item.EmployeeNo, &item.Name, &department,
-			&item.Enabled, &item.CreatedAt, &item.UpdatedAt, &item.SampleCount); err != nil {
+			&item.Enabled, &item.AutoEnrolled, &item.CreatedAt, &item.UpdatedAt, &item.SampleCount); err != nil {
 			return nil, 0, err
 		}
 		item.Department = department.String

@@ -436,6 +436,7 @@ func (api *facesAPI) trackStrangers(ctx context.Context,
 	tracker := &recognizer.StrangerTracker{
 		Store:          api.store,
 		KnowmThreshold: api.config.KnownThreshold,
+		ModelVersion:   api.engine.ModelVersion(),
 	}
 	for i, face := range faces {
 		if i >= len(payloads) || face.Embedding == nil {

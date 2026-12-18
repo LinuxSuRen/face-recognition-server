@@ -19,6 +19,10 @@ type StrangerTracker struct {
 	// KnownThreshold is the cosine similarity above which two stranger
 	// sightings belong to the same person.
 	KnowmThreshold float64
+	// ModelVersion is the recognizer version that produced the embeddings; it
+	// is stored on the promoted template so later matches are not filtered
+	// out by the model-version check.
+	ModelVersion string
 }
 
 // Track processes one unknown face: finds or creates a stranger track, and
@@ -63,7 +67,7 @@ func (t *StrangerTracker) Track(ctx context.Context,
 			name := fmt.Sprintf("未知-%d", count+1)
 			employeeNo := fmt.Sprintf("STRANGER-%d", count+1)
 			employee, err := t.Store.PromoteStranger(ctx, bestTrack.ID,
-				employeeNo, name)
+				employeeNo, name, t.ModelVersion)
 			if err != nil {
 				return bestTrack, nil, err
 			}

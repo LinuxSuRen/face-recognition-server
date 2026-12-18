@@ -131,9 +131,11 @@ func (s *Store) IncrementStrangerTrack(ctx context.Context, id int64,
 }
 
 // PromoteStranger converts a track into a regular employee with a face
-// sample, and marks the track as promoted.
+// sample, and marks the track as promoted. modelVersion must be the live
+// engine's model version: recognition (and the guard) ignore templates
+// enrolled by another version.
 func (s *Store) PromoteStranger(ctx context.Context, trackID int64,
-	employeeNo, name string) (*Employee, error) {
+	employeeNo, name, modelVersion string) (*Employee, error) {
 	// read the track
 	row := s.db.QueryRowContext(ctx, `
 		SELECT embedding, embedding_dim, image, image_mime_type, quality_score
@@ -156,11 +158,22 @@ func (s *Store) PromoteStranger(ctx context.Context, trackID int64,
 		return nil, err
 	}
 
+	// mark the profile as auto-enrolled so trusted-face consumers such as the
+	// screen guard can tell it apart from a deliberate enrollment
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE employees SET auto_enrolled = 1 WHERE id = ?", employee.ID); err != nil {
+		return nil, err
+	}
+	employee.AutoEnrolled = true
+
 	// add the face sample
 	vector := decodeFloat32(embedding)
+	if modelVersion == "" {
+		modelVersion = "stranger_track"
+	}
 	_, err = s.AddTemplate(ctx, employee.ID, Enrollment{
 		Embedding:     vector,
-		ModelVersion:  "stranger_track",
+		ModelVersion:  modelVersion,
 		QualityScore:  quality.Float64,
 		Image:         image,
 		ImageMimeType: mimeType.String,

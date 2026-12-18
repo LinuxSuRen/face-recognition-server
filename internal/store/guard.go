@@ -143,7 +143,7 @@ func (s *Store) ListGuardTemplates(ctx context.Context) ([]MatchTemplate, error)
 		SELECT t.id, t.employee_id, t.embedding, t.model_version, e.employee_no, e.name
 		FROM face_templates t
 		JOIN employees e ON e.id = t.employee_id
-		WHERE e.enabled = 1 AND t.embedding_dim > 0
+		WHERE e.enabled = 1 AND t.embedding_dim > 0 AND e.auto_enrolled = 0
 		UNION ALL
 		SELECT f.id, -f.user_id, f.embedding, f.model_version,
 		       'user:' || u.username,
