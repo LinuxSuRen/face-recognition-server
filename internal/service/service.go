@@ -378,13 +378,21 @@ func RenderUnit(opt Options) (string, error) {
 	if opt.Scope == scopeSystem {
 		fmt.Fprintf(&b, "User=%s\n", opt.User)
 	}
-	fmt.Fprintf(&b, "WorkingDirectory=%s\n", quote(opt.WorkDir))
+	workDir, err := unitPath(opt.WorkDir)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&b, "WorkingDirectory=%s\n", workDir)
 	fmt.Fprintf(&b, "ExecStart=%s\n", quote(opt.Executable))
 	for _, entry := range unitEnvironment(opt) {
 		fmt.Fprintf(&b, "Environment=%s\n", quote(entry))
 	}
 	if opt.EnvFile != "" {
-		fmt.Fprintf(&b, "EnvironmentFile=%s\n", quote(opt.EnvFile))
+		envFile, err := unitPath(opt.EnvFile)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "EnvironmentFile=%s\n", envFile)
 	}
 	b.WriteString("Restart=on-failure\n")
 	b.WriteString("RestartSec=3s\n")
@@ -548,6 +556,20 @@ func quote(s string) string {
 	s = strings.ReplaceAll(s, `$`, `$$`)
 	s = strings.ReplaceAll(s, `%`, `%%`)
 	return `"` + s + `"`
+}
+
+// unitPath renders a path for WorkingDirectory=/EnvironmentFile=. Unlike
+// ExecStart=, these settings do not accept shell-style quoting: a quoted
+// path is interpreted literally and rejected as "not absolute". Spaces are
+// accepted unquoted by systemd; percent signs still need specifier escaping.
+func unitPath(path string) (string, error) {
+	if path == "" || strings.TrimSpace(path) != path {
+		return "", fmt.Errorf("systemd 路径不能为空或包含首尾空白: %q", path)
+	}
+	if strings.ContainsAny(path, "\x00\r\n") {
+		return "", fmt.Errorf("systemd 路径包含控制字符: %q", path)
+	}
+	return strings.ReplaceAll(path, "%", "%%"), nil
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {

@@ -54,7 +54,7 @@ func TestRenderUnit(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Description=Face Service",
-		`WorkingDirectory="/opt/face"`,
+		"WorkingDirectory=/opt/face",
 		`ExecStart="/opt/face/server"`,
 		`Environment="FACE_RECOGNITION_ADDR=:8090"`,
 		`Environment="FACE_RECOGNITION_DB=/var/lib/face/faces.sqlite3"`,
@@ -79,7 +79,7 @@ func TestRenderUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"User=deploy", "WantedBy=multi-user.target", `EnvironmentFile="/etc/face/face.env"`, `Environment="FACE_RECOGNITION_AUTH=disabled"`} {
+	for _, want := range []string{"User=deploy", "WantedBy=multi-user.target", "EnvironmentFile=/etc/face/face.env", `Environment="FACE_RECOGNITION_AUTH=disabled"`} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("system unit missing %q:\n%s", want, unit)
 		}
@@ -92,6 +92,9 @@ func TestRenderUnit(t *testing.T) {
 func TestQuote(t *testing.T) {
 	if got, want := quote(`a b$%"\`), `"a b$$%%\"\\"`; got != want {
 		t.Fatalf("quote = %s, want %s", got, want)
+	}
+	if got, err := unitPath(`/tmp/face%data`); err != nil || got != `/tmp/face%%data` {
+		t.Fatalf("unitPath = %q, %v, want /tmp/face%%data", got, err)
 	}
 }
 
