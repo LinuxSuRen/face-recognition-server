@@ -198,14 +198,20 @@ stored in the database, so they survive restarts:
 | 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
 | 授信人出现时点亮屏幕 | 关闭 | wake the display for a trusted face while the screen is locked (`guard_wake_on_trusted`); 唤醒延迟 2 s, 唤醒冷却 30 s. The session stays locked |
 
-Wake support depends on the desktop: Linux/X11 uses `xset dpms force on`,
-macOS uses `caffeinate -u -t 1`. Wayland sessions and Windows have no standard
-way to wake a blanked locked screen, so the toggle stays disabled unless
+Wake support depends on the desktop. On Linux/X11 the guard injects a harmless
+Shift key tap through XTest, i.e. it wakes the display exactly like a real
+user would — this matters on GNOME/mutter, where blanking is owned by the
+compositor and `xset dpms force on` alone has no visible effect (it is still
+attempted as a best-effort fallback). macOS uses `caffeinate -u -t 1`.
+Wayland sessions (including Xwayland) and Windows have no standard way to
+wake a blanked locked screen, so the toggle stays disabled unless
 `FACE_RECOGNITION_WAKE_COMMAND` names a command that wakes the display (the
 same escape hatch as `FACE_RECOGNITION_LOCK_COMMAND`; CI and the end-to-end
 suite use marker commands). The guard only ever turns the display on: it never
 unlocks, and prefers to wait until a trusted face has stayed in view for the
-configured delay so a photo or a passer-by cannot light the screen.
+configured delay so a photo or a passer-by cannot light the screen. A failed
+wake is recorded as 点亮失败 in the audit trail and shown on the guard page;
+屏幕守护 → 立即测试点亮 verifies the mechanism without locking the screen.
 
 The allowlist is edited in 屏幕守护 → 信任名单: pick “仅限指定的员工清单”,
 search the employee library and tick the people the screen should stay
@@ -376,6 +382,7 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/guard/frame` | newest camera frame as JPEG (admin) |
 | GET | `/api/v1/guard/events` | paged lock audit trail (admin) |
 | GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
+| POST | `/api/v1/guard/wake` | wake the display now (the 立即测试点亮 button; admin) |
 | GET | `/api/v1/auth/camera` | server-camera availability for face login (public, loopback by default) |
 | GET | `/api/v1/auth/camera/frame` | newest guarded frame as the login preview (public, same scope) |
 | POST | `/api/v1/auth/face-login/capture` | capture from the server camera → session cookie (public, same scope) |

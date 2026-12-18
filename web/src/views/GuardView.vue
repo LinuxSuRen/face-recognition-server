@@ -239,6 +239,19 @@ async function saveConfiguration() {
   }
 }
 
+async function testWake() {
+  busy.value = true
+  try {
+    await guardApi.wake()
+    setNotice('已发送点亮屏幕命令')
+    await loadStatus()
+  } catch (error) {
+    setNotice(friendlyError(error))
+  } finally {
+    busy.value = false
+  }
+}
+
 async function testLock() {
   if (!window.confirm('立即锁定本机屏幕？锁定后需要输入系统密码解锁。')) return
   busy.value = true
@@ -256,6 +269,7 @@ async function testLock() {
 function eventKindText(kind) {
   if (kind === 'lock_failed') return '锁屏失败'
   if (kind === 'wake') return '已点亮屏幕'
+  if (kind === 'wake_failed') return '点亮失败'
   return '已锁屏'
 }
 
@@ -266,7 +280,7 @@ function eventReasonText(reason) {
     case 'no_known_face':
       return '画面中没有授信的人'
     case 'wake_on_trusted':
-      return '授信人出现，已点亮屏幕'
+      return '授信人出现'
     case 'no_face':
       return '画面无人'
     default:
@@ -314,7 +328,11 @@ onUnmounted(() => {
 
       <div class="actions">
         <button class="primary" :disabled="busy" @click="testLock">立即测试锁屏</button>
-        <span class="muted">用于验证锁屏命令是否可用，不需要摄像头。</span>
+        <button :disabled="busy || !status.waker" @click="testWake">立即测试点亮</button>
+        <span class="muted">
+          用于验证锁屏 / 点亮命令是否可用，不需要摄像头。
+          <template v-if="!status.waker">当前平台没有可用的点亮方式。</template>
+        </span>
       </div>
     </section>
 
