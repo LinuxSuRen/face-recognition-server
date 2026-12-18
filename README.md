@@ -140,6 +140,48 @@ docker run -d -p 8080:8080 -v face-data:/app/data \
   ghcr.io/linuxsuren/face-recognition-server:0.0.1
 ```
 
+### Run as a systemd service
+
+The server can install itself as a systemd unit without Docker. Run the
+installer from the final application directory (the binary, `models/` and
+`onnxruntime-lib/` should stay together):
+
+```bash
+# per-user service — no root, uses systemctl --user
+./server install-service -scope user -addr 127.0.0.1:8090
+
+# system-wide service
+sudo ./server install-service -scope system -user deploy \
+  -addr :8090 \
+  -data /home/deploy/.local/share/face-recognition-server \
+  -models /opt/face/models \
+  -ort-lib /opt/face/onnxruntime-lib/libonnxruntime.so
+
+# restart / remove the unit (data and binary are preserved)
+./server restart
+./server uninstall-service
+```
+
+Useful options:
+
+| Option | Meaning |
+| --- | --- |
+| `-scope user\|system` | Per-user service (default) or system service |
+| `-name` | Unit name, default `face-recognition-server` |
+| `-bin` | Executable to reference, default the current process |
+| `-workdir` | Working directory, default the executable directory |
+| `-data` | Data directory, default `<workdir>/data` |
+| `-models` / `-ort-lib` | ONNX model directory / ONNX Runtime shared library |
+| `-env KEY=VALUE` | Extra environment variable; repeatable |
+| `-env-file` | Optional `0600` file for secrets (admin password, OIDC secret) |
+| `-no-start` / `-force` / `-dry-run` | Enable without starting / overwrite unit / print only |
+
+The installer writes the unit only; it does **not** copy the binary or model
+files. Keep the application directory in place, or pass absolute `-bin`,
+`-models` and `-ort-lib` paths. For a user service, run
+`loginctl enable-linger "$USER"` if it must keep running after logout.
+If moving from Docker, stop the container first to free the port.
+
 Releases are cut by pushing a `v*` tag: the
 [release workflow](.github/workflows/release.yml) publishes the multi-arch
 GHCR image, the linux/amd64 binary tarball with checksums and the GitHub
