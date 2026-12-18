@@ -66,7 +66,7 @@ func TestGuardTrustPolicyFiltersRecognisedFaces(t *testing.T) {
 	bob := addEmployeeWithTemplate(t, st, "E002", "Bob", []float32{0, 1, 0})
 
 	faceEngine := &trustTestEngine{embedding: []float32{1, 0, 0}}
-	analyzer := NewFaceAnalyzer(faceEngine, st, recognizer.Thresholds{Known: 0.45, Unknown: 0.35})
+	analyzer := NewFaceAnalyzer(faceEngine, st, recognizer.Thresholds{Known: 0.45, Unknown: 0.35}, nil)
 	img := engine.NewImage(64, 64)
 
 	analyze := func() Verdict {
@@ -130,7 +130,7 @@ func TestGuardTrustPolicyExcludesAccountFacesInAllowlistMode(t *testing.T) {
 	}
 
 	faceEngine := &trustTestEngine{embedding: []float32{1, 0, 0}}
-	analyzer := NewFaceAnalyzer(faceEngine, st, recognizer.Thresholds{Known: 0.45, Unknown: 0.35})
+	analyzer := NewFaceAnalyzer(faceEngine, st, recognizer.Thresholds{Known: 0.45, Unknown: 0.35}, nil)
 	img := engine.NewImage(64, 64)
 
 	// trust mode all: the bound account face is trusted

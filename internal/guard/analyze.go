@@ -2,11 +2,30 @@ package guard
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
+	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
+
+const (
+	// eyeSampleWindow bounds the temporal voting window for eye state.
+	eyeSampleWindow = 15 * time.Second
+	// eyeMinSamples is the minimum number of readable frames before the
+	// eyes policy may fire; a single frame can never lock the screen.
+	eyeMinSamples = 3
+	// eyeClosedRatio is the fraction of closed frames required in the window.
+	eyeClosedRatio = 0.8
+)
+
+// eyeSample is one readable eye-state observation of the trusted face.
+type eyeSample struct {
+	at     time.Time
+	closed bool
+}
 
 // Analyzer turns one camera frame into a guard verdict.
 type Analyzer func(ctx context.Context, img *engine.Image) (Verdict, error)
@@ -18,6 +37,14 @@ type FaceAnalyzer struct {
 	engine     engine.Engine
 	store      *store.Store
 	thresholds recognizer.Thresholds
+	// idle gates the eyes policy on keyboard/mouse inactivity; nil means the
+	// platform cannot measure idleness and the policy stays inactive.
+	idle screenlock.IdleFunc
+	// now overrides the clock in tests.
+	now func() time.Time
+
+	mu         sync.Mutex
+	eyeSamples []eyeSample
 }
 
 // eyesOpenSupported reports whether the engine can classify eye state.
@@ -28,11 +55,11 @@ func (a *FaceAnalyzer) eyesOpenSupported() bool {
 
 // NewFaceAnalyzer builds the production analyzer from the live engine and
 // the face registry.
-func NewFaceAnalyzer(eng engine.Engine, st *store.Store, thresholds recognizer.Thresholds) Analyzer {
+func NewFaceAnalyzer(eng engine.Engine, st *store.Store, thresholds recognizer.Thresholds, idle screenlock.IdleFunc) Analyzer {
 	if eng == nil || st == nil {
 		return nil
 	}
-	analyzer := &FaceAnalyzer{engine: eng, store: st, thresholds: thresholds}
+	analyzer := &FaceAnalyzer{engine: eng, store: st, thresholds: thresholds, idle: idle, now: time.Now}
 	return analyzer.analyze
 }
 
@@ -54,10 +81,15 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	// only the configured trust set may be recognised as "known": with an
 	// allowlist everybody else is a stranger for the guard
 	policy := LoadTrustPolicy(ctx, a.store)
-	// eyesRequired is only meaningful when the engine actually loaded the eye
-	// classifier; otherwise the setting is ignored (Check prevents enabling
-	// it, and a service started without the model must not lock everybody).
-	eyesRequired := LoadSettings(ctx, a.store).RequireEyesOpen && a.eyesOpenSupported()
+	settings := LoadSettings(ctx, a.store)
+	// The eyes policy is only meaningful with the classifier loaded and only
+	// while the user is actually idle; otherwise it is ignored (Check prevents
+	// enabling it without the model, and a service started without it must not
+	// lock everybody).
+	eyesPolicy := settings.RequireEyesOpen && a.eyesOpenSupported() && a.idleAllows(settings.EyesIdleSeconds)
+	if !eyesPolicy {
+		a.resetEyes()
+	}
 	version := a.engine.ModelVersion()
 	index := make([]recognizer.Template, 0, len(templates))
 	for _, template := range templates {
@@ -76,6 +108,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		})
 	}
 	verdict := Verdict{Faces: make([]FaceInfo, 0, len(faces))}
+	matchedTrusted := false
 	for _, face := range faces {
 		info := FaceInfo{BBox: face.Face.BBoxXYXY}
 		if face.Embedding == nil {
@@ -86,9 +119,15 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		}
 		result := recognizer.Match(face.Embedding, index, a.thresholds)
 		if result.Status == "known" && result.Similarity >= a.thresholds.Known {
-			if eyesRequired && (face.EyesOpen == nil || !*face.EyesOpen) {
-				// resting with closed eyes (or an unreadable eye state) is
-				// not a present user: it arms the lock like an unknown face
+			matchedTrusted = true
+			info.EyeOpenProbability = face.EyeOpenProbability
+			closed := face.EyesOpen != nil && !*face.EyesOpen
+			confirmed := eyesPolicy && a.eyesClosedConfirmed(closed, face.EyesOpen != nil,
+				time.Duration(settings.EyesConfirmSeconds)*time.Second)
+			if confirmed {
+				// resting with eyes closed is not a present user: the
+				// identity stays in the audit, but the trigger arms like an
+				// unknown face
 				info.Status = "eyes_closed"
 				info.Name = result.Name
 				info.Similarity = result.Similarity
@@ -106,5 +145,69 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		}
 		verdict.Faces = append(verdict.Faces, info)
 	}
+	if !matchedTrusted {
+		// no trusted face in this frame: a returning face starts with a clean
+		// eye-state window instead of inheriting an old closed streak
+		a.resetEyes()
+	}
 	return verdict, nil
+}
+
+// idleAllows reports whether the user has been idle long enough to apply the
+// eyes policy. An unmeasurable idle state keeps the policy inactive: a false
+// lock is worse than a missed nap.
+func (a *FaceAnalyzer) idleAllows(seconds int) bool {
+	if a.idle == nil {
+		return false
+	}
+	idle, known := a.idle()
+	if !known {
+		return false
+	}
+	if seconds <= 0 {
+		return true
+	}
+	return idle >= time.Duration(seconds)*time.Second
+}
+
+// eyesClosedConfirmed feeds one readable observation into the temporal vote
+// and reports whether the eyes have been closed consistently long enough.
+// Unreadable frames are ignored instead of counting as closed.
+func (a *FaceAnalyzer) eyesClosedConfirmed(closed, readable bool, confirm time.Duration) bool {
+	if !readable {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	if a.now == nil {
+		now = time.Now()
+	}
+	cutoff := now.Add(-eyeSampleWindow)
+	kept := a.eyeSamples[:0]
+	for _, sample := range a.eyeSamples {
+		if sample.at.After(cutoff) {
+			kept = append(kept, sample)
+		}
+	}
+	a.eyeSamples = append(kept, eyeSample{at: now, closed: closed})
+	if len(a.eyeSamples) < eyeMinSamples {
+		return false
+	}
+	closedCount := 0
+	for _, sample := range a.eyeSamples {
+		if sample.closed {
+			closedCount++
+		}
+	}
+	if float64(closedCount)/float64(len(a.eyeSamples)) < eyeClosedRatio {
+		return false
+	}
+	return now.Sub(a.eyeSamples[0].at) >= confirm
+}
+
+func (a *FaceAnalyzer) resetEyes() {
+	a.mu.Lock()
+	a.eyeSamples = nil
+	a.mu.Unlock()
 }

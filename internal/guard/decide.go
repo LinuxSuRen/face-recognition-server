@@ -23,6 +23,9 @@ type FaceInfo struct {
 	Name string `json:"name,omitempty"`
 	// Similarity is the best enrolled match.
 	Similarity float64 `json:"similarity"`
+	// EyeOpenProbability is the classifier's open-eye confidence (0 when the
+	// engine has no eye model). Exposed for tuning and diagnostics.
+	EyeOpenProbability float64 `json:"eye_open_probability,omitempty"`
 	// BBox is the face box in image coordinates (left, top, right, bottom).
 	BBox [4]float32 `json:"bbox_xyxy"`
 }
