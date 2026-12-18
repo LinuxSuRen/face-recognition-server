@@ -34,6 +34,9 @@ type Deps struct {
 	// Guard drives the optional local screen guard; a disabled manager is
 	// created when nil so the API surface stays uniform.
 	Guard *guard.Manager
+	// Camera is the read side of the guarded camera, shared with face login.
+	// It defaults to Guard, whose manager implements the provider.
+	Camera guard.CameraProvider
 	// AuthEnabled gates browser-session auth on the management API; the
 	// external recognition endpoints always require bearer tokens.
 	AuthEnabled bool
@@ -62,6 +65,9 @@ func NewRouter(deps Deps) http.Handler {
 	}
 	if deps.Guard == nil {
 		deps.Guard = guard.New(guard.Options{Logger: deps.Logger, Settings: guard.DefaultSettings()})
+	}
+	if deps.Camera == nil {
+		deps.Camera = deps.Guard
 	}
 	authService := &auth.Service{Store: deps.Store}
 	if deps.SessionUser == nil {

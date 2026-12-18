@@ -483,6 +483,10 @@ type run struct {
 	lastLockReason string
 	lastError      string
 	tracker        tracker
+	// frames is the recent-frame ring buffer shared with face login and the
+	// camera preview; it lets the server serve the camera while the guard is
+	// the only process allowed to hold the device.
+	frames []frameSample
 }
 
 // start launches the reader and analysis loops.
@@ -543,12 +547,20 @@ func (r *run) readerLoop(ctx context.Context) {
 			continue
 		}
 		r.setDetail("摄像头已连接，正在等待画面")
+		r.mu.Lock()
+		// a fresh stream invalidates frames buffered from the previous one
+		r.frames = nil
+		r.mu.Unlock()
 		for frame := range source.Frames() {
 			now := r.manager.now()
 			r.mu.Lock()
 			r.latestJPEG = frame
 			r.seq++
 			r.lastFrameAt = now
+			r.frames = append(r.frames, frameSample{at: now, jpeg: frame})
+			if len(r.frames) > maxRecentFrames {
+				r.frames = r.frames[len(r.frames)-maxRecentFrames:]
+			}
 			r.mu.Unlock()
 		}
 		if ctx.Err() != nil {

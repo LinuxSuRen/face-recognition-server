@@ -23,18 +23,24 @@ type authAPI struct {
 	deps Deps
 	auth *auth.Service
 	oidc *auth.OIDCClient
+	// cameraLoginLimiter throttles server-camera face login attempts.
+	cameraLoginLimiter *loginAttemptLimiter
 }
 
 func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 	api := &authAPI{
-		deps: deps,
-		auth: &auth.Service{Store: deps.Store},
-		oidc: auth.NewOIDCClient(deps.OIDC),
+		deps:               deps,
+		auth:               &auth.Service{Store: deps.Store},
+		oidc:               auth.NewOIDCClient(deps.OIDC),
+		cameraLoginLimiter: newLoginAttemptLimiter(),
 	}
 	mux.HandleFunc("POST /api/v1/auth/login", api.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", api.logout)
 	mux.HandleFunc("GET /api/v1/auth/session", api.session)
 	mux.HandleFunc("POST /api/v1/auth/face-login", api.faceLogin)
+	mux.HandleFunc("GET /api/v1/auth/camera", api.cameraStatus)
+	mux.HandleFunc("GET /api/v1/auth/camera/frame", api.cameraFrame)
+	mux.HandleFunc("POST /api/v1/auth/face-login/capture", api.faceLoginCapture)
 	mux.HandleFunc("GET /api/v1/auth/oauth/start", api.oauthStart)
 	mux.HandleFunc("GET /api/v1/auth/oauth/callback", api.oauthCallback)
 

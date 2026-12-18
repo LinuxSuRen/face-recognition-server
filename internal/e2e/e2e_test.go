@@ -687,3 +687,68 @@ func waitForPath(t *testing.T, path string, timeout time.Duration) bool {
 	}
 	return false
 }
+
+// TestE2EServerCameraLoginClassification verifies the login page can tell
+// when the server camera cannot serve frames: a still-picture self-test
+// source must be advertised as unavailable and refused, with actionable copy.
+func TestE2EServerCameraLoginClassification(t *testing.T) {
+	server := startServer(t)
+
+	status, camera := getJSON(t, server, "/api/v1/auth/camera")
+	if status != http.StatusOK {
+		t.Fatalf("camera status = %d", status)
+	}
+	if camera["allowed"] != true {
+		t.Fatalf("the loopback e2e client must be allowed: %v", camera)
+	}
+	if _, ok := camera["available"].(bool); !ok {
+		t.Fatalf("camera status needs an availability flag: %v", camera)
+	}
+	if camera["liveness_enabled"] != false {
+		t.Fatalf("liveness should be off by default: %v", camera)
+	}
+
+	// a self-test still picture is not a camera: server-camera login must be
+	// refused and the UI falls back to the browser camera
+	photo := writeSamplePhoto(t)
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration",
+		map[string]any{
+			"enabled":            true,
+			"source":             "image:" + photo,
+			"lock_after_seconds": 60,
+			"cooldown_seconds":   60,
+		})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard = %d: %v", status, payload)
+	}
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+
+	status, camera = getJSON(t, server, "/api/v1/auth/camera")
+	if status != http.StatusOK {
+		t.Fatalf("camera status after enable = %d", status)
+	}
+	if camera["available"] != false {
+		t.Fatalf("a self-test source must not offer server-camera login: %v", camera)
+	}
+	if kind, _ := camera["source_kind"].(string); kind != "image" {
+		t.Fatalf("source kind = %v, want image", camera["source_kind"])
+	}
+	if reason, _ := camera["reason"].(string); reason == "" {
+		t.Fatalf("unavailable camera needs a reason: %v", camera)
+	}
+
+	status, reject := postJSON(t, server, "POST", "/api/v1/auth/face-login/capture", map[string]any{})
+	if status != http.StatusConflict {
+		t.Fatalf("capture on a self-test source = %d: %v", status, reject)
+	}
+	if detail, _ := reject["detail"].(string); detail == "" {
+		t.Fatalf("rejection needs a user-facing detail: %v", reject)
+	}
+
+	status, _ = getJSON(t, server, "/api/v1/auth/camera/frame")
+	if status != http.StatusConflict {
+		t.Fatalf("preview on a self-test source = %d", status)
+	}
+}
