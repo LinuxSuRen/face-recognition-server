@@ -417,3 +417,41 @@ func TestGuardEyesTuningValidation(t *testing.T) {
 		}
 	}
 }
+
+// TestGuardPresenceTimeoutConfiguration covers the presence-aware dwell knobs.
+func TestGuardPresenceTimeoutConfiguration(t *testing.T) {
+	handler, _, _, _, photo := guardTestServer(t)
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"trigger":               "no_known_face",
+		"present_multiplier":    3.5,
+		"trusted_grace_seconds": 25,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("presence configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	status := decodeBody(t, recorder)
+	if status["present_multiplier"].(float64) != 3.5 || status["trusted_grace_seconds"].(float64) != 25 {
+		t.Fatalf("status must expose the presence knobs: %v", status)
+	}
+	for name, payload := range map[string]map[string]any{
+		"multiplier too small": {"present_multiplier": 0.5},
+		"multiplier too big":   {"present_multiplier": 11},
+		"grace too big":        {"trusted_grace_seconds": 121},
+		"negative grace":       {"trusted_grace_seconds": -1},
+	} {
+		body := map[string]any{
+			"enabled": true,
+			"source":  "image:" + photo,
+			"trigger": "no_known_face",
+		}
+		for key, value := range payload {
+			body[key] = value
+		}
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity && recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 422", name, recorder.Code)
+		}
+	}
+}

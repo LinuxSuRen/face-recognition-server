@@ -84,6 +84,12 @@ const (
 	SettingEyesConfirmSeconds = "guard_eyes_confirm_seconds"
 	// SettingWakeOnTrusted turns the display on when a trusted face shows up
 	// in front of the locked screen (the session stays locked).
+	// SettingPresentMultiplier extends the absence delay while somebody is
+	// still in front of the camera (faces detected or scene motion).
+	SettingPresentMultiplier = "guard_present_multiplier"
+	// SettingTrustedGrace is the minimum time the screen stays unlocked after
+	// the last trusted face, so turning the head cannot lock it.
+	SettingTrustedGrace  = "guard_trusted_grace_seconds"
 	SettingWakeOnTrusted = "guard_wake_on_trusted"
 	SettingWakeDelay     = "guard_wake_delay_seconds"
 	SettingWakeCooldown  = "guard_wake_cooldown_seconds"
@@ -120,6 +126,13 @@ type Settings struct {
 	// EyesConfirmSeconds is how long the eyes must stay closed before the
 	// face counts as not present.
 	EyesConfirmSeconds int `json:"eyes_confirm_seconds"`
+	// PresentMultiplier extends the absence delay while somebody is still in
+	// front of the camera (a face is detected or the scene is moving). It
+	// turns "the owner turned his head" into a longer grace instead of a lock.
+	PresentMultiplier float64 `json:"present_multiplier"`
+	// TrustedGraceSeconds is the minimum time the screen stays unlocked after
+	// the last trusted face.
+	TrustedGraceSeconds int `json:"trusted_grace_seconds"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -134,6 +147,8 @@ func DefaultSettings() Settings {
 		WakeCooldownSeconds: DefaultWakeCooldownSeconds,
 		EyesIdleSeconds:     60,
 		EyesConfirmSeconds:  8,
+		PresentMultiplier:   2,
+		TrustedGraceSeconds: 10,
 	}
 }
 
@@ -165,6 +180,9 @@ func (s Settings) withDefaults() Settings {
 	}
 	if s.EyesConfirmSeconds <= 0 {
 		s.EyesConfirmSeconds = defaults.EyesConfirmSeconds
+	}
+	if s.PresentMultiplier <= 0 {
+		s.PresentMultiplier = defaults.PresentMultiplier
 	}
 	// normalise the allowlist: positive, de-duplicated, stable order
 	if s.TrustMode == TrustModeAllowlist {
@@ -227,6 +245,12 @@ func (s Settings) Validate() error {
 	if normalized.EyesConfirmSeconds < 1 || normalized.EyesConfirmSeconds > 60 {
 		return errors.New("闭眼确认时长需在 1-60 秒之间")
 	}
+	if normalized.PresentMultiplier < 1 || normalized.PresentMultiplier > 10 {
+		return errors.New("在场超时倍数需在 1-10 之间")
+	}
+	if normalized.TrustedGraceSeconds < 0 || normalized.TrustedGraceSeconds > 120 {
+		return errors.New("授信宽限期需在 0-120 秒之间")
+	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
 	}
@@ -257,6 +281,23 @@ func (s Settings) lockAfter() time.Duration {
 // cooldown is the configured cooldown as a duration.
 func (s Settings) cooldown() time.Duration {
 	return time.Duration(s.CooldownSeconds) * time.Second
+}
+
+// presentMultiplier is the absence-delay multiplier while somebody is still
+// in front of the camera (1 disables the extension).
+func (s Settings) presentMultiplier() float64 {
+	if s.PresentMultiplier < 1 {
+		return 1
+	}
+	return s.PresentMultiplier
+}
+
+// trustedGrace is the post-trusted-face grace as a duration.
+func (s Settings) trustedGrace() time.Duration {
+	if s.TrustedGraceSeconds < 0 {
+		return 0
+	}
+	return time.Duration(s.TrustedGraceSeconds) * time.Second
 }
 
 // wakeDelay is how long a trusted face must stay in view before waking.
@@ -616,6 +657,10 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 		float64(settings.EyesIdleSeconds)))
 	settings.EyesConfirmSeconds = int(st.GetSettingFloat(ctx, SettingEyesConfirmSeconds,
 		float64(settings.EyesConfirmSeconds)))
+	settings.PresentMultiplier = st.GetSettingFloat(ctx, SettingPresentMultiplier,
+		settings.PresentMultiplier)
+	settings.TrustedGraceSeconds = int(st.GetSettingFloat(ctx, SettingTrustedGrace,
+		float64(settings.TrustedGraceSeconds)))
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
@@ -644,6 +689,8 @@ func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error
 		SettingRequireEyesOpen:    settings.RequireEyesOpen,
 		SettingEyesIdleSeconds:    float64(settings.EyesIdleSeconds),
 		SettingEyesConfirmSeconds: float64(settings.EyesConfirmSeconds),
+		SettingPresentMultiplier:  settings.PresentMultiplier,
+		SettingTrustedGrace:       float64(settings.TrustedGraceSeconds),
 		SettingWakeOnTrusted:      settings.WakeOnTrusted,
 		SettingWakeDelay:          float64(settings.WakeDelaySeconds),
 		SettingWakeCooldown:       float64(settings.WakeCooldownSeconds),
@@ -859,8 +906,12 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	settings := r.manager.Settings()
 	now := r.manager.now()
-	result := r.tracker.observe(verdict, now,
-		settings.lockAfter(), settings.cooldown(), settings.Trigger)
+	result := r.tracker.observeWithDwell(verdict, now,
+		settings.lockAfter(), settings.cooldown(), settings.Trigger,
+		dwellOptions{
+			PresentMultiplier: settings.presentMultiplier(),
+			TrustedGrace:      settings.trustedGrace(),
+		})
 
 	r.mu.Lock()
 	r.analyzedSeq = seq

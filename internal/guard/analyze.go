@@ -45,6 +45,9 @@ type FaceAnalyzer struct {
 
 	mu         sync.Mutex
 	eyeSamples []eyeSample
+
+	motion       motionDetector
+	lastPresence time.Time
 }
 
 // eyesOpenSupported reports whether the engine can classify eye state.
@@ -74,6 +77,16 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	if err != nil {
 		return Verdict{}, err
 	}
+	now := time.Now()
+	if a.now != nil {
+		now = a.now()
+	}
+	motion := a.motion.observe(img)
+	presentNow := len(faces) > 0 || motion >= motionThreshold
+	if presentNow {
+		a.lastPresence = now
+	}
+	present := presentNow || (!a.lastPresence.IsZero() && now.Sub(a.lastPresence) <= presenceLinger)
 	templates, err := a.store.ListGuardTemplates(ctx)
 	if err != nil {
 		return Verdict{}, err
@@ -107,7 +120,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 			ModelVersion: template.ModelVersion,
 		})
 	}
-	verdict := Verdict{Faces: make([]FaceInfo, 0, len(faces))}
+	verdict := Verdict{Faces: make([]FaceInfo, 0, len(faces)), Present: present, Motion: motion}
 	matchedTrusted := false
 	for _, face := range faces {
 		info := FaceInfo{BBox: face.Face.BBoxXYXY}
