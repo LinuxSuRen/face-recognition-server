@@ -107,10 +107,13 @@ all — the loader discovers `./onnxruntime-lib/`,
 `third_party/onnxruntime-*/lib/`, the directory next to the binary and the
 system library directories, and the error banner lists every path it tried.
 
-The first boot also downloads the two ONNX models (~39 MB total) into
+The first boot also downloads the three ONNX models (~39 MB total) into
 `FACE_RECOGNITION_MODELS` (`./models`), verified against pinned SHA-256
-digests. For an air-gapped or pre-warmed deployment fetch them ahead of time
-and keep auto download off:
+digests: YuNet and SFace from the Apache-2.0 OpenCV Zoo, plus the 46 KB
+`open_closed_eye.onnx` eye-state classifier from the Apache-2.0 OpenVINO Open
+Model Zoo (open-closed-eye-0001, trained on the MRL Eye Dataset; its softmax
+output is [closed, open]). For an air-gapped or pre-warmed deployment fetch
+them ahead of time and keep auto download off:
 
 ```bash
 ./scripts/download-models.sh          # or scripts/download-models.ps1
@@ -176,6 +179,13 @@ How a lock happens:
 
 - in the default mode a trusted person disarms the guard, so a colleague
   passing behind you does not lock the screen;
+- when 闭眼时视为不在场 is enabled, a trusted face with closed eyes no longer
+  counts as "a trusted person is present": combined with the
+  「画面中没有授信的人」 trigger the screen locks after the configured delay,
+  so resting with eyes closed protects the screen. The policy needs the eye
+  state model: if it is missing the toggle stays disabled, and an unreadable
+  eye state (tiny or turned-away face) also counts as not present while the
+  policy is on;
 - when 授信人出现时点亮屏幕 is enabled, a trusted face in front of the locked
   or blanked screen turns the display back on after the configured delay. The
   session stays locked — the guard never authenticates anybody, so a password,
@@ -197,6 +207,7 @@ stored in the database, so they survive restarts:
 | 冷却时间 | `30` s | silent period after a lock |
 | 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
 | 授信人出现时点亮屏幕 | 关闭 | wake the display for a trusted face while the screen is locked (`guard_wake_on_trusted`); 唤醒延迟 2 s, 唤醒冷却 30 s. The session stays locked |
+| 闭眼时视为不在场 | 关闭 | treat a trusted face with closed eyes as "not present" (`guard_require_eyes_open`), so resting with eyes closed locks the screen; requires the eye-state model and an enabled engine |
 
 Wake support depends on the desktop. On Linux/X11 the guard injects one
 synthetic key through XTest, i.e. it wakes the display exactly like a real
@@ -216,6 +227,12 @@ unlocks, and prefers to wait until a trusted face has stayed in view for the
 configured delay so a photo or a passer-by cannot light the screen. A failed
 wake is recorded as 点亮失败 in the audit trail and shown on the guard page;
 屏幕守护 → 立即测试点亮 verifies the mechanism without locking the screen.
+
+The eye-state policy is enabled in 屏幕守护 → 闭眼时视为不在场. It is only
+available when the engine loaded `open_closed_eye.onnx`; the guard treats
+both "eyes closed" and "eye state unreadable" as not present, which is the
+safe direction for a lock policy. Wake-on-trusted and the eye policy are
+independent.
 
 The allowlist is edited in 屏幕守护 → 信任名单: pick “仅限指定的员工清单”,
 search the employee library and tick the people the screen should stay

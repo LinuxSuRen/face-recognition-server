@@ -16,7 +16,8 @@ type Verdict struct {
 
 // FaceInfo is the display projection of one analyzed face.
 type FaceInfo struct {
-	// Status is known, unknown or unusable.
+	// Status is known, unknown, unusable or eyes_closed (a trusted face that
+	// is not awake; it counts as unknown for the trigger).
 	Status string `json:"status"`
 	// Name is the enrolled person for known faces.
 	Name string `json:"name,omitempty"`

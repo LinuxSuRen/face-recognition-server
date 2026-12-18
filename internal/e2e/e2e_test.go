@@ -909,3 +909,42 @@ func TestE2EScreenGuardWakesForTrustedFace(t *testing.T) {
 		t.Fatalf("a wake must be audited: %v", page)
 	}
 }
+
+// TestE2EScreenGuardEyesOpen verifies the resting-eyes policy: an enrolled
+// employee with open eyes keeps the guard quiet while the policy is on.
+func TestE2EScreenGuardEyesOpen(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "locked")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	if _, err := createEmployeeWithSample(t, server, "E2E-EYES", "受信员工"); err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":            true,
+		"source":             "image:" + photo,
+		"lock_after_seconds": 1,
+		"cooldown_seconds":   60,
+		"trigger":            "no_known_face",
+		"require_eyes_open":  true,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard with eyes-open policy = %d: %v", status, payload)
+	}
+	time.Sleep(8 * time.Second)
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatalf("open eyes must keep the screen unlocked; status: %v", guardStatus(t, server))
+	}
+	status, guardPage := getJSON(t, server, "/api/v1/guard/status")
+	if status != http.StatusOK {
+		t.Fatalf("guard status = %d", status)
+	}
+	if guardPage["eyes_open_supported"] != true {
+		t.Fatalf("the e2e engine must expose eye support: %v", guardPage)
+	}
+	if guardPage["known_faces"].(float64) < 1 {
+		t.Fatalf("the enrolled employee must be recognised with open eyes: %v", guardPage)
+	}
+}

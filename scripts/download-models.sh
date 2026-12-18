@@ -36,5 +36,8 @@ download \
 download \
     "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx" \
     "face_recognition_sface.onnx"
+download \
+    "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx" \
+    "open_closed_eye.onnx"
 
 echo "models ready in $OUTPUT_DIR"

@@ -24,6 +24,8 @@ const status = reactive({
   wake_on_trusted: false,
   wake_delay_seconds: 2,
   wake_cooldown_seconds: 30,
+  require_eyes_open: false,
+  eyes_open_supported: false,
   waker: '',
   last_wake_at: '',
   known_faces: 0,
@@ -50,6 +52,7 @@ const form = reactive({
   wake_on_trusted: false,
   wake_delay_seconds: 2,
   wake_cooldown_seconds: 30,
+  require_eyes_open: false,
 })
 // employees available for the trust allowlist
 const employees = ref([])
@@ -150,6 +153,7 @@ function applyStatus(data) {
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: data.trusted_employee_ids || [],
       wake_on_trusted: Boolean(data.wake_on_trusted),
+      require_eyes_open: Boolean(data.require_eyes_open),
       wake_delay_seconds: data.wake_delay_seconds || 2,
       wake_cooldown_seconds: data.wake_cooldown_seconds || 30,
     })
@@ -226,6 +230,7 @@ async function saveConfiguration() {
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
       wake_on_trusted: form.wake_on_trusted,
+      require_eyes_open: form.require_eyes_open,
       wake_delay_seconds: Number(form.wake_delay_seconds),
       wake_cooldown_seconds: Number(form.wake_cooldown_seconds),
     })
@@ -290,6 +295,7 @@ function eventReasonText(reason) {
 
 function faceStatusText(face) {
   if (face.status === 'known') return face.name || '员工'
+  if (face.status === 'eyes_closed') return `${face.name || '员工'}（闭眼）`
   if (face.status === 'unusable') return '人脸质量不足'
   return '陌生人'
 }
@@ -455,6 +461,29 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div class="setting-row">
+        <div>
+          <strong>闭眼时视为不在场</strong>
+          <p class="muted">
+            信任名单里的人闭着眼睛休息时，不再算作「有授信人在场」；配合「画面中没有授信的人」
+            触发条件即可在闭眼休息时自动锁屏。眼睛睁开的判定来自识别引擎的
+            <code>open_closed_eye.onnx</code> 模型。
+          </p>
+        </div>
+        <label class="switch">
+          <input
+            v-model="form.require_eyes_open"
+            type="checkbox"
+            :disabled="!status.eyes_open_supported"
+            @change="dirty = true"
+          />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p v-if="!status.eyes_open_supported" class="muted">
+        识别引擎未加载眼睛状态模型，当前无法启用闭眼判定（模型会在首次启动时自动下载）。
+      </p>
+
       <div class="field">
         <label for="guard-source">视频源</label>
         <select id="guard-source" v-model="sourceSelection">
@@ -550,7 +579,15 @@ onUnmounted(() => {
               <span class="dot"></span>
               <div class="copy">
                 <strong>{{ faceStatusText(face) }}</strong>
-                <small>{{ face.status === 'known' ? '已录入人脸' : face.status === 'unknown' ? '未录入人脸' : '无法比对' }}</small>
+                <small>{{
+                  face.status === 'known'
+                    ? '已录入人脸'
+                    : face.status === 'unknown'
+                      ? '未录入人脸'
+                      : face.status === 'eyes_closed'
+                        ? '闭眼（视为不在场）'
+                        : '无法比对'
+                }}</small>
               </div>
               <span class="score">{{ face.status === 'unusable' ? '—' : formatScore(face.similarity) }}</span>
             </li>

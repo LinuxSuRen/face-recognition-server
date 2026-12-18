@@ -143,6 +143,12 @@ type ortEngine struct {
 	recognizer      *ort.DynamicAdvancedSession
 	recognizerInput *ort.Tensor[float32]
 
+	// eyeMu guards the optional open/closed eye classifier; nil means the
+	// models directory has no eye model and eye state stays unknown.
+	eyeMu      sync.Mutex
+	eyeSession *ort.DynamicAdvancedSession
+	eyeInput   *ort.Tensor[float32]
+
 	modelVersion string
 }
 
@@ -205,6 +211,20 @@ func New(opts engine.Options) (engine.Engine, error) {
 		return nil, fmt.Errorf("creating SFace input tensor: %w", err)
 	}
 
+	var eyeSession *ort.DynamicAdvancedSession
+	var eyeInput *ort.Tensor[float32]
+	if opts.EyeStatePath != "" {
+		if info, statErr := os.Stat(opts.EyeStatePath); statErr == nil && !info.IsDir() {
+			eyeSession, eyeInput, err = loadEyeStateSession(opts.EyeStatePath)
+			if err != nil {
+				detector.Destroy()
+				recognizer.Destroy()
+				recognizerInput.Destroy()
+				return nil, err
+			}
+		}
+	}
+
 	return &ortEngine{
 		opts:            opts,
 		detector:        detector,
@@ -212,13 +232,28 @@ func New(opts engine.Options) (engine.Engine, error) {
 		detectorOutputs: detectorOutputNames,
 		recognizer:      recognizer,
 		recognizerInput: recognizerInput,
+		eyeSession:      eyeSession,
+		eyeInput:        eyeInput,
 		modelVersion:    modelVersion(opts.RecognizerPath),
 	}, nil
 }
 
-// Extract runs the shared pipeline with the two ONNX sessions.
+// Extract runs the shared pipeline with the two ONNX sessions and, when the
+// eye classifier is loaded, annotates every accepted face with its eye state.
 func (e *ortEngine) Extract(img *engine.Image) ([]engine.ExtractedFace, error) {
-	return engine.ExtractWith(img, e.opts, e.detect, e.embed)
+	faces, err := engine.ExtractWith(img, e.opts, e.detect, e.embed)
+	if err != nil {
+		return nil, err
+	}
+	if e.eyeSession != nil {
+		e.annotateEyes(img, faces)
+	}
+	return faces, nil
+}
+
+// EyesOpenSupported reports whether the eye-state classifier is loaded.
+func (e *ortEngine) EyesOpenSupported() bool {
+	return e.eyeSession != nil
 }
 
 // ModelVersion identifies the recognizer weights: file name plus a short
@@ -238,7 +273,16 @@ func (e *ortEngine) Close() error {
 	e.recognizerMu.Lock()
 	e.recognizerInput.Destroy()
 	e.recognizerMu.Unlock()
-	return errors.Join(e.detector.Destroy(), e.recognizer.Destroy())
+	errs := []error{e.detector.Destroy(), e.recognizer.Destroy()}
+	e.eyeMu.Lock()
+	if e.eyeInput != nil {
+		e.eyeInput.Destroy()
+	}
+	if e.eyeSession != nil {
+		errs = append(errs, e.eyeSession.Destroy())
+	}
+	e.eyeMu.Unlock()
+	return errors.Join(errs...)
 }
 
 // detect feeds a RGB NCHW tensor through YuNet and returns the raw

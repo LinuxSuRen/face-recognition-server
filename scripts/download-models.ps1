@@ -1,5 +1,6 @@
-# Downloads the YuNet (face detection) and SFace (face recognition) ONNX
-# models from the Apache-2.0 licensed opencv_zoo repository.
+# Downloads the YuNet (face detection) and SFace (face recognition) models
+# from the Apache-2.0 licensed opencv_zoo repository, plus the Apache-2.0
+# OpenVINO open-closed-eye eye-state classifier.
 param(
     [string]$OutputDir = "models"
 )
@@ -13,6 +14,10 @@ $models = @(
     @{
         Url = "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
         Name = "face_recognition_sface.onnx"
+    },
+    @{
+        Url = "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx"
+        Name = "open_closed_eye.onnx"
     }
 )
 

@@ -76,8 +76,9 @@ func guardTestServer(t *testing.T) (http.Handler, *guard.Manager, *store.Store, 
 		Analyzer: func(context.Context, *engine.Image) (guard.Verdict, error) {
 			return guard.Verdict{}, nil
 		},
-		Locker: locker,
-		Waker:  &testWaker{},
+		Locker:            locker,
+		Waker:             &testWaker{},
+		EyesOpenSupported: true,
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, err := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind: event.Kind, Reason: event.Reason,
@@ -367,5 +368,25 @@ func TestGuardManualWake(t *testing.T) {
 	payload := decodeBody(t, recorder)
 	if payload["woke"] != true {
 		t.Fatalf("manual wake response = %v", payload)
+	}
+}
+
+// TestGuardRequireEyesOpenConfiguration covers the resting-eyes policy toggle.
+func TestGuardRequireEyesOpenConfiguration(t *testing.T) {
+	handler, manager, _, _, photo := guardTestServer(t)
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":           true,
+		"source":            "image:" + photo,
+		"require_eyes_open": true,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("require_eyes_open configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !manager.Settings().RequireEyesOpen {
+		t.Fatalf("require_eyes_open not applied: %+v", manager.Settings())
+	}
+	status := decodeBody(t, recorder)
+	if status["require_eyes_open"] != true || status["eyes_open_supported"] != true {
+		t.Fatalf("status must expose the eyes policy and support: %v", status)
 	}
 }
