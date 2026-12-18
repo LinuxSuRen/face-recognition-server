@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -173,6 +174,13 @@ func TestGuardTrustSettingsRoundTrip(t *testing.T) {
 
 func TestGuardTrustValidateRejectsEmptyAllowlist(t *testing.T) {
 	settings := DefaultSettings()
+	// Validate also checks the video source, so use a still picture: CI lanes
+	// have no ffmpeg and no camera, and this test is only about the allowlist.
+	photo := filepath.Join(t.TempDir(), "face.jpg")
+	if err := os.WriteFile(photo, []byte{1, 2, 3}, 0o644); err != nil {
+		t.Fatalf("writing self-test photo: %v", err)
+	}
+	settings.Source = "image:" + photo
 	settings.TrustMode = TrustModeAllowlist
 	if err := settings.Validate(); err == nil {
 		t.Fatalf("an empty allowlist must be rejected")
