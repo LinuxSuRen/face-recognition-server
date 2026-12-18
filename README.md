@@ -78,6 +78,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 # 1:N identify — who is in this picture?
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   -F image=@photo.jpg http://localhost:8080/api/v1/identify
+
+# enrollment status for a subject (used by home-gate's "我的人脸")
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/api/v1/subjects/user-42
+# -> {"subject":"user-42","enrolled":true,"sample_count":2,"name":"Alice","enabled":true}
+
+# remove a subject and all of its face samples
+curl -X DELETE -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/api/v1/subjects/user-42
 ```
 
 `verified` requires similarity ≥ `FACE_RECOGNITION_KNOWN_THRESHOLD`;
@@ -385,6 +394,8 @@ All list endpoints share the pagination contract
 | POST | `/api/v1/enroll` | bearer: enroll a face for a subject |
 | POST | `/api/v1/verify` | bearer: 1:1 verify for face login |
 | POST | `/api/v1/identify` | bearer: 1:N identify |
+| GET | `/api/v1/subjects/{subject}` | bearer (`enroll` scope): enrollment status |
+| DELETE | `/api/v1/subjects/{subject}` | bearer (`enroll` scope): remove subject and samples |
 | POST / GET | `/api/v1/faces/employees` | create / page employees |
 | GET / PATCH / DELETE | `/api/v1/faces/employees/{id}` | detail (+ samples) / update / delete |
 | POST / GET | `/api/v1/faces/employees/{id}/samples` | upload / page face samples |

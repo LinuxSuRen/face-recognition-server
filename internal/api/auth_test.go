@@ -277,3 +277,71 @@ func tinyPNG(t *testing.T) []byte {
 	}
 	return buffer.Bytes()
 }
+
+func TestExternalSubjectStatusAndDelete(t *testing.T) {
+	h := newAuthHarness(t)
+	h.login(t, "admin", "admin-pw")
+	body, _ := json.Marshal(map[string]any{"name": "home-gate", "scopes": []string{"enroll"}})
+	response := h.do(t, "POST", "/api/v1/tokens", body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("token create status = %d body %s", response.Code, response.Body.String())
+	}
+	var created struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil || created.Token == "" {
+		t.Fatalf("token not returned: %v %s", err, response.Body.String())
+	}
+
+	do := func(method, path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, nil)
+		request.Header.Set("Authorization", "Bearer "+created.Token)
+		recorder := httptest.NewRecorder()
+		h.handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	if got := do("GET", "/api/v1/subjects/hg-42"); got.Code != http.StatusOK ||
+		!strings.Contains(got.Body.String(), `"enrolled":false`) {
+		t.Fatalf("missing subject status = %d body %s", got.Code, got.Body.String())
+	}
+
+	employee, err := h.store.CreateEmployee(t.Context(), "hg-42", "Rick", "", true)
+	if err != nil {
+		t.Fatalf("create employee: %v", err)
+	}
+	if _, err := h.store.AddTemplate(t.Context(), employee.ID, store.Enrollment{
+		Embedding: []float32{1, 0, 0}, ModelVersion: "test-model",
+		Image: []byte("sample"), ImageMimeType: "image/png",
+	}); err != nil {
+		t.Fatalf("add template: %v", err)
+	}
+	got := do("GET", "/api/v1/subjects/hg-42")
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"enrolled":true`) ||
+		!strings.Contains(got.Body.String(), `"sample_count":1`) {
+		t.Fatalf("enrolled status = %d body %s", got.Code, got.Body.String())
+	}
+
+	if got := do("DELETE", "/api/v1/subjects/hg-42"); got.Code != http.StatusNoContent {
+		t.Fatalf("delete subject = %d body %s", got.Code, got.Body.String())
+	}
+	if got := do("GET", "/api/v1/subjects/hg-42"); got.Code != http.StatusOK ||
+		!strings.Contains(got.Body.String(), `"enrolled":false`) {
+		t.Fatalf("status after delete = %d body %s", got.Code, got.Body.String())
+	}
+
+	// A verify-scope token cannot manage subjects.
+	body, _ = json.Marshal(map[string]any{"name": "reader", "scopes": []string{"verify"}})
+	response = h.do(t, "POST", "/api/v1/tokens", body)
+	var reader struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &reader)
+	request := httptest.NewRequest("GET", "/api/v1/subjects/hg-42", nil)
+	request.Header.Set("Authorization", "Bearer "+reader.Token)
+	recorder := httptest.NewRecorder()
+	h.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("verify token subject status = %d, want 403", recorder.Code)
+	}
+}

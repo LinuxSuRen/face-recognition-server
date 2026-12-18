@@ -129,6 +129,7 @@ func isPublicPath(path string) bool {
 		"/api/v1/verify",
 		"/api/v1/identify",
 		"/api/v1/enroll",
+		"/api/v1/subjects",
 	}
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(path, prefix) {
