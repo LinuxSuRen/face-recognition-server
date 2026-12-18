@@ -136,8 +136,16 @@ release in one go.
 ## Screen guard (auto-lock)
 
 屏幕守护 watches one local camera in the background and locks the desktop
-when its **trigger condition** holds. Enroll first — faces under 我的人脸
-(platform account) and 人员与人脸 (employee library) are both trusted.
+when its **trigger condition** holds. Who counts as a trusted person is
+configurable too (信任名单):
+
+- 全部已录入人员 (default): every enrolled employee and every face bound to a
+  platform account under 我的人脸;
+- 仅限指定的员工清单: only the employees an admin selected in 屏幕守护 →
+  信任名单. Anyone else — including enrolled colleagues outside the list and
+  account-bound faces — is a stranger, so the “no trusted person in view”
+  policy means “lock unless one of the selected employees is in front of the
+  camera”. A colleague cannot keep your screen unlocked unless you allow it.
 
 How a lock happens:
 
@@ -146,11 +154,11 @@ How a lock happens:
 
   | 触发条件 | `trigger` | locks when |
   | --- | --- | --- |
-  | 检测到未录入的人（默认） | `unknown_face` | a face that is nobody enrolled stays in view |
-  | 没有已录入的人在画面里 | `no_known_face` | nobody recognizable is in view — the owner left, whether the frame is empty or shows a stranger |
+  | 出现未授信的人（默认） | `unknown_face` | a face outside the trust list stays in view |
+  | 画面中没有授信的人 | `no_known_face` | nobody from the trust list is in view — the owner left, whether the frame is empty or shows a stranger |
   | 画面里完全没有脸 | `no_face` | the frame contains no face at all (tolerates a mis-recognition while the owner still sits there) |
 
-- in the default mode a recognized person disarms the guard, so a colleague
+- in the default mode a trusted person disarms the guard, so a colleague
   passing behind you does not lock the screen;
 - after a lock the guard cools down (default 30 s), so the condition staying
   true cannot spam the lock screen;
@@ -166,6 +174,13 @@ stored in the database, so they survive restarts:
 | 触发条件 | `unknown_face` | what arms the guard: `unknown_face`, `no_known_face` or `no_face` (see the table above) |
 | 触发延迟 | `3` s | how long the trigger condition must persist before locking |
 | 冷却时间 | `30` s | silent period after a lock |
+| 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
+
+The allowlist is edited in 屏幕守护 → 信任名单: pick “仅限指定的员工清单”,
+search the employee library and tick the people the screen should stay
+unlocked for. Saving with an empty list is rejected, and selected employees
+must exist and be enabled. The same settings are available through the guard
+API as `trust_mode` (`all` / `allowlist`) and `trusted_employee_ids`.
 
 Requirements and caveats:
 

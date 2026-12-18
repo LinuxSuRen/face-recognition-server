@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue'
-import {guardApi} from '../api'
+import {facesApi, guardApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
 
 // The guard page mirrors the server state: it never decides anything itself,
@@ -19,6 +19,8 @@ const status = reactive({
   lock_after_seconds: 3,
   cooldown_seconds: 30,
   trigger: 'unknown_face',
+  trust_mode: 'all',
+  trusted_employee_ids: [],
   known_faces: 0,
   unknown_faces: 0,
   unusable_faces: 0,
@@ -32,7 +34,31 @@ const status = reactive({
   last_error: '',
   has_frame: false,
 })
-const form = reactive({enabled: false, source: '', lock_after_seconds: 3, cooldown_seconds: 30, trigger: 'unknown_face'})
+const form = reactive({
+  enabled: false,
+  source: '',
+  lock_after_seconds: 3,
+  cooldown_seconds: 30,
+  trigger: 'unknown_face',
+  trust_mode: 'all',
+  trusted_employee_ids: [],
+})
+// employees available for the trust allowlist
+const employees = ref([])
+const employeeTotal = ref(0)
+const trustSearch = ref('')
+const filteredEmployees = computed(() => {
+  const keyword = trustSearch.value.trim().toLowerCase()
+  if (!keyword) return employees.value
+  return employees.value.filter((employee) => {
+    const haystack = `${employee.name} ${employee.employee_no} ${employee.department || ''}`.toLowerCase()
+    return haystack.includes(keyword)
+  })
+})
+const trustedNames = computed(() => {
+  const names = new Map(employees.value.map((employee) => [employee.id, employee.name]))
+  return form.trusted_employee_ids.map((id) => names.get(id) || `#${id}`)
+})
 // the camera list comes from the server (V4L2 discovery); a still-picture
 // self-test path or a hand-typed spec stays selectable as "自定义"
 const sources = ref([])
@@ -59,9 +85,13 @@ const sourceSelection = computed({
   },
 })
 const triggerOptions = [
-  {value: 'unknown_face', label: '检测到未录入的人（陌生人）'},
-  {value: 'no_known_face', label: '没有已录入的人在画面里（人离开）'},
+  {value: 'unknown_face', label: '出现未授信的人（陌生人）'},
+  {value: 'no_known_face', label: '画面中没有授信的人（人离开或来了陌生人）'},
   {value: 'no_face', label: '画面里完全没有脸'},
+]
+const trustOptions = [
+  {value: 'all', label: '全部已录入人员（员工库 + 平台账号人脸）'},
+  {value: 'allowlist', label: '仅限指定的员工清单'},
 ]
 const triggerText = computed(() => triggerOptions.find((option) => option.value === status.trigger)?.label || '检测到未录入的人')
 const events = ref([])
@@ -109,6 +139,8 @@ function applyStatus(data) {
       lock_after_seconds: data.lock_after_seconds,
       cooldown_seconds: data.cooldown_seconds,
       trigger: data.trigger,
+      trust_mode: data.trust_mode || 'all',
+      trusted_employee_ids: data.trusted_employee_ids || [],
     })
     customSource.value = false
   }
@@ -129,6 +161,26 @@ async function loadSources() {
   } catch (error) {
     setNotice(friendlyError(error))
   }
+}
+
+async function loadEmployees() {
+  try {
+    const data = await facesApi.listEmployees({page: 1, page_size: 200, include_disabled: false})
+    employees.value = data.data || []
+    employeeTotal.value = data.total || employees.value.length
+  } catch (error) {
+    setNotice(friendlyError(error))
+  }
+}
+
+function toggleTrustedEmployee(id) {
+  dirty.value = true
+  const index = form.trusted_employee_ids.indexOf(id)
+  if (index >= 0) {
+    form.trusted_employee_ids.splice(index, 1)
+    return
+  }
+  form.trusted_employee_ids.push(id)
 }
 
 async function loadStatus() {
@@ -160,6 +212,8 @@ async function saveConfiguration() {
       lock_after_seconds: Number(form.lock_after_seconds),
       cooldown_seconds: Number(form.cooldown_seconds),
       trigger: form.trigger,
+      trust_mode: form.trust_mode,
+      trusted_employee_ids: form.trusted_employee_ids,
     })
     applyStatus(data)
     dirty.value = false
@@ -194,7 +248,7 @@ function eventReasonText(reason) {
     case 'manual_test':
       return '手动测试'
     case 'no_known_face':
-      return '已录入的人离开'
+      return '画面中没有授信的人'
     case 'no_face':
       return '画面无人'
     default:
@@ -211,6 +265,7 @@ function faceStatusText(face) {
 onMounted(() => {
   loadStatus()
   loadSources()
+  loadEmployees()
   loadEvents(1)
   pollTimer = setInterval(loadStatus, 2000)
 })
@@ -229,7 +284,7 @@ onUnmounted(() => {
         <div>
           <h3>屏幕守护</h3>
           <p class="muted">
-            摄像头识别到未录入人脸、且画面中没有已录入人员时，本机自动锁屏。锁屏由服务器进程调用系统命令完成，关闭浏览器后仍然生效。
+            摄像头识别到未授信的人、或画面中没有授信的人时，本机自动锁屏。锁屏由服务器进程调用系统命令完成，关闭浏览器后仍然生效。
           </p>
         </div>
         <span class="state" :class="stateClass">
@@ -268,8 +323,53 @@ onUnmounted(() => {
           </option>
         </select>
         <p class="muted">
-          「人离开」模式在连续 {{ form.lock_after_seconds }} 秒看不到任何已录入的人后锁屏，画面无人和陌生人都在其中；
+          「没有授信的人」模式在连续 {{ form.lock_after_seconds }} 秒看不到信任名单中的人后锁屏，画面无人和来了陌生人都在其中；
           只想在镜头前彻底没人时锁屏，选「画面里完全没有脸」。
+        </p>
+      </div>
+
+      <div class="field">
+        <label for="guard-trust-mode">信任名单</label>
+        <select id="guard-trust-mode" v-model="form.trust_mode" @change="dirty = true">
+          <option v-for="option in trustOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <p class="muted">
+          信任名单决定哪些人脸算「授信的人」。选择「仅限指定的员工清单」后，清单之外的任何人都按陌生人处理，
+          包括已录入但没有选中的员工；平台账号在「我的人脸」绑定的人脸在该模式下也不被信任。
+        </p>
+      </div>
+
+      <div v-if="form.trust_mode === 'allowlist'" class="trust-picker">
+        <input v-model="trustSearch" placeholder="搜索姓名 / 工号 / 部门" spellcheck="false" @input="dirty = true" />
+        <div class="trust-options">
+          <label
+            v-for="employee in filteredEmployees"
+            :key="employee.id"
+            class="trust-option"
+            :class="{selected: form.trusted_employee_ids.includes(employee.id)}"
+          >
+            <input
+              type="checkbox"
+              :checked="form.trusted_employee_ids.includes(employee.id)"
+              @change="toggleTrustedEmployee(employee.id)"
+            />
+            <span class="copy">
+              <strong>{{ employee.name }}</strong>
+              <small>
+                {{ employee.employee_no }}<template v-if="employee.department"> · {{ employee.department }}</template>
+              </small>
+            </span>
+          </label>
+          <p v-if="!filteredEmployees.length" class="muted">
+            {{ employees.length ? '没有匹配的员工。' : '员工库为空，请先在「人员与人脸」录入员工。' }}
+          </p>
+        </div>
+        <p class="muted">
+          已选 {{ form.trusted_employee_ids.length }} 名
+          <template v-if="trustedNames.length">：{{ trustedNames.join('、') }}</template>
+          <template v-if="employeeTotal > employees.length">（仅加载前 {{ employees.length }} 名，共 {{ employeeTotal }} 名）</template>
         </p>
       </div>
 
@@ -317,6 +417,17 @@ onUnmounted(() => {
           <p class="muted">锁屏后的静默期，防止陌生人停留在镜头前时反复锁屏。</p>
         </div>
       </div>
+
+      <p class="muted trust-summary">
+        当前授信：
+        <template v-if="status.trust_mode === 'allowlist'">
+          仅限 {{ status.trusted_employee_ids.length }} 名员工
+          <template v-if="status.trusted_employee_ids.length">
+            （{{ status.trusted_employee_ids.map((id) => employees.find((e) => e.id === id)?.name || `#${id}`).join('、') }}）
+          </template>
+        </template>
+        <template v-else>全部已录入人员</template>
+      </p>
 
       <div class="actions">
         <button class="primary" :disabled="busy" @click="saveConfiguration">{{ busy ? '正在保存…' : '保存设置' }}</button>
@@ -706,6 +817,52 @@ td.failed {
 
 .switch input:checked + .slider::before {
   transform: translateX(20px);
+}
+
+.trust-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.trust-options {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.trust-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.trust-option:hover {
+  background: var(--bg);
+}
+
+.trust-option.selected {
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.trust-option .copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.trust-option .copy small {
+  color: var(--muted);
+}
+
+.trust-summary {
+  margin-top: 12px;
 }
 
 @media (max-width: 900px) {
