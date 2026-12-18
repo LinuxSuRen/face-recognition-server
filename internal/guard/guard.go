@@ -48,6 +48,11 @@ const (
 	TrustModeAll = "all"
 	// TrustModeAllowlist trusts only the employees an admin selected.
 	TrustModeAllowlist = "allowlist"
+	// DefaultWakeDelaySeconds is how long a trusted face must stay in view
+	// before the display is woken (default 2 s).
+	DefaultWakeDelaySeconds = 2
+	// DefaultWakeCooldownSeconds is the minimum gap between two wake requests.
+	DefaultWakeCooldownSeconds = 30
 	// DefaultAnalysisEvery paces recognition; the guard always analyzes the
 	// newest frame, so a slow engine never builds a backlog.
 	DefaultAnalysisEvery = 700 * time.Millisecond
@@ -67,6 +72,11 @@ const (
 	SettingTrustMode = "guard_trust_mode"
 	// SettingTrustedEmployees stores the allowlist employee ids.
 	SettingTrustedEmployees = "guard_trusted_employees"
+	// SettingWakeOnTrusted turns the display on when a trusted face shows up
+	// in front of the locked screen (the session stays locked).
+	SettingWakeOnTrusted = "guard_wake_on_trusted"
+	SettingWakeDelay     = "guard_wake_delay_seconds"
+	SettingWakeCooldown  = "guard_wake_cooldown_seconds"
 )
 
 // Settings are the persisted guard preferences.
@@ -83,16 +93,26 @@ type Settings struct {
 	TrustMode string `json:"trust_mode"`
 	// TrustedEmployeeIDs is the allowlist used by TrustModeAllowlist.
 	TrustedEmployeeIDs []int64 `json:"trusted_employee_ids"`
+	// WakeOnTrusted turns the display back on when a trusted face appears in
+	// front of the locked screen. The session stays locked.
+	WakeOnTrusted bool `json:"wake_on_trusted"`
+	// WakeDelaySeconds is how long a trusted face must stay in view before
+	// the display is woken.
+	WakeDelaySeconds int `json:"wake_delay_seconds"`
+	// WakeCooldownSeconds is the minimum gap between two wake requests.
+	WakeCooldownSeconds int `json:"wake_cooldown_seconds"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
 func DefaultSettings() Settings {
 	return Settings{
-		Source:           DefaultSource,
-		LockAfterSeconds: DefaultLockAfterSeconds,
-		CooldownSeconds:  DefaultCooldownSeconds,
-		Trigger:          DefaultTrigger,
-		TrustMode:        TrustModeAll,
+		Source:              DefaultSource,
+		LockAfterSeconds:    DefaultLockAfterSeconds,
+		CooldownSeconds:     DefaultCooldownSeconds,
+		Trigger:             DefaultTrigger,
+		TrustMode:           TrustModeAll,
+		WakeDelaySeconds:    DefaultWakeDelaySeconds,
+		WakeCooldownSeconds: DefaultWakeCooldownSeconds,
 	}
 }
 
@@ -115,6 +135,12 @@ func (s Settings) withDefaults() Settings {
 	}
 	if !ValidTrustMode(s.TrustMode) {
 		s.TrustMode = defaults.TrustMode
+	}
+	if s.WakeDelaySeconds <= 0 {
+		s.WakeDelaySeconds = defaults.WakeDelaySeconds
+	}
+	if s.WakeCooldownSeconds <= 0 {
+		s.WakeCooldownSeconds = defaults.WakeCooldownSeconds
 	}
 	// normalise the allowlist: positive, de-duplicated, stable order
 	if s.TrustMode == TrustModeAllowlist {
@@ -165,6 +191,12 @@ func (s Settings) Validate() error {
 	if normalized.TrustMode == TrustModeAllowlist && len(normalized.TrustedEmployeeIDs) == 0 {
 		return errors.New("信任名单为空：请至少选择一名授信员工")
 	}
+	if normalized.WakeDelaySeconds < 1 || normalized.WakeDelaySeconds > 10 {
+		return errors.New("唤醒延迟需在 1-10 秒之间")
+	}
+	if normalized.WakeCooldownSeconds < 5 || normalized.WakeCooldownSeconds > 300 {
+		return errors.New("唤醒冷却需在 5-300 秒之间")
+	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
 	}
@@ -197,6 +229,16 @@ func (s Settings) cooldown() time.Duration {
 	return time.Duration(s.CooldownSeconds) * time.Second
 }
 
+// wakeDelay is how long a trusted face must stay in view before waking.
+func (s Settings) wakeDelay() time.Duration {
+	return time.Duration(s.WakeDelaySeconds) * time.Second
+}
+
+// wakeCooldown is the minimum gap between two wake requests.
+func (s Settings) wakeCooldown() time.Duration {
+	return time.Duration(s.WakeCooldownSeconds) * time.Second
+}
+
 // Event is one auditable guard occurrence ("lock" or "lock_failed").
 type Event struct {
 	Kind           string
@@ -213,10 +255,13 @@ type EventRecorder func(ctx context.Context, event Event) error
 
 // Options configures a Manager.
 type Options struct {
-	Logger        *slog.Logger
-	Settings      Settings
-	Analyzer      Analyzer
-	Locker        screenlock.Locker
+	Logger   *slog.Logger
+	Settings Settings
+	Analyzer Analyzer
+	Locker   screenlock.Locker
+	// Waker lights the display back up when WakeOnTrusted is enabled; nil
+	// means the platform cannot wake the screen.
+	Waker         screenlock.Waker
 	RecordEvent   EventRecorder
 	AnalysisEvery time.Duration
 	// NewSource overrides the source factory (tests).
@@ -230,6 +275,7 @@ type Manager struct {
 	logger        *slog.Logger
 	analyzer      Analyzer
 	locker        screenlock.Locker
+	waker         screenlock.Waker
 	recordEvent   EventRecorder
 	sourceFactory SourceFactory
 	analysisEvery time.Duration
@@ -246,6 +292,7 @@ func New(opts Options) *Manager {
 		logger:        opts.Logger,
 		analyzer:      opts.Analyzer,
 		locker:        opts.Locker,
+		waker:         opts.Waker,
 		recordEvent:   opts.RecordEvent,
 		sourceFactory: opts.NewSource,
 		analysisEvery: opts.AnalysisEvery,
@@ -283,6 +330,9 @@ func (m *Manager) Check(settings Settings) error {
 	}
 	if m.locker == nil {
 		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
+	}
+	if settings.WakeOnTrusted && m.waker == nil {
+		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
 	}
 	return settings.Normalized().Validate()
 }
@@ -379,6 +429,20 @@ func (m *Manager) ManualLock(ctx context.Context) error {
 		return err
 	}
 	frame, _ := m.LatestFrame()
+	m.mu.Lock()
+	instance := m.run
+	m.mu.Unlock()
+	if instance != nil {
+		now := m.now()
+		instance.mu.Lock()
+		instance.lastLockAt = now
+		instance.lastLockReason = reason
+		instance.wokenSinceLock = false
+		instance.lastLockProbeAt = now
+		instance.lockedState = true
+		instance.lockedKnown = true
+		instance.mu.Unlock()
+	}
 	m.record(Event{Kind: "lock", Reason: reason, Image: frame, ImageMimeType: "image/jpeg"})
 	if m.logger != nil {
 		m.logger.Info("[guard] manual lock requested")
@@ -410,6 +474,7 @@ type Status struct {
 	Running         bool       `json:"running"`
 	Ready           bool       `json:"ready"`
 	Locker          string     `json:"locker"`
+	Waker           string     `json:"waker,omitempty"`
 	Detail          string     `json:"detail"`
 	Faces           []FaceInfo `json:"faces"`
 	KnownFaces      int        `json:"known_faces"`
@@ -421,6 +486,7 @@ type Status struct {
 	LastAnalysisAt  string     `json:"last_analysis_at,omitempty"`
 	LastLockAt      string     `json:"last_lock_at,omitempty"`
 	LastLockReason  string     `json:"last_lock_reason,omitempty"`
+	LastWakeAt      string     `json:"last_wake_at,omitempty"`
 	LastError       string     `json:"last_error,omitempty"`
 	HasFrame        bool       `json:"has_frame"`
 }
@@ -435,6 +501,9 @@ func (m *Manager) Status() Status {
 	status := Status{Settings: settings, Faces: []FaceInfo{}}
 	if m.locker != nil {
 		status.Locker = m.locker.Describe()
+	}
+	if m.waker != nil {
+		status.Waker = m.waker.Describe()
 	}
 	if instance == nil {
 		if settings.Enabled {
@@ -462,6 +531,7 @@ func (m *Manager) Status() Status {
 	status.LastAnalysisAt = formatTime(instance.lastAnalysisAt)
 	status.LastLockAt = formatTime(instance.lastLockAt)
 	status.LastLockReason = instance.lastLockReason
+	status.LastWakeAt = formatTime(instance.lastWakeAt)
 	status.LastError = instance.lastError
 	return status
 }
@@ -476,6 +546,11 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 	settings.CooldownSeconds = int(st.GetSettingFloat(ctx, SettingCooldown,
 		float64(settings.CooldownSeconds)))
 	settings.Trigger = st.GetSettingString(ctx, SettingTrigger, settings.Trigger)
+	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
+	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
+		float64(settings.WakeDelaySeconds)))
+	settings.WakeCooldownSeconds = int(st.GetSettingFloat(ctx, SettingWakeCooldown,
+		float64(settings.WakeCooldownSeconds)))
 	if stored, err := st.GetSettings(ctx); err == nil {
 		if mode, ok := stored[SettingTrustMode].(string); ok && mode != "" {
 			settings.TrustMode = mode
@@ -490,12 +565,15 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
-		SettingEnabled:   settings.Enabled,
-		SettingSource:    settings.Source,
-		SettingLockAfter: float64(settings.LockAfterSeconds),
-		SettingCooldown:  float64(settings.CooldownSeconds),
-		SettingTrigger:   settings.Trigger,
-		SettingTrustMode: settings.TrustMode,
+		SettingEnabled:       settings.Enabled,
+		SettingSource:        settings.Source,
+		SettingLockAfter:     float64(settings.LockAfterSeconds),
+		SettingCooldown:      float64(settings.CooldownSeconds),
+		SettingTrigger:       settings.Trigger,
+		SettingTrustMode:     settings.TrustMode,
+		SettingWakeOnTrusted: settings.WakeOnTrusted,
+		SettingWakeDelay:     float64(settings.WakeDelaySeconds),
+		SettingWakeCooldown:  float64(settings.WakeCooldownSeconds),
 		// JSON round-trips through []any, so store the ids as a plain list
 		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})
@@ -552,8 +630,16 @@ type run struct {
 	streakSince    time.Time
 	lastLockAt     time.Time
 	lastLockReason string
-	lastError      string
-	tracker        tracker
+	lastWakeAt     time.Time
+	// wake state: one wake per lock episode, debounced by the trusted-face
+	// streak so a photo or a passer-by does not light the screen
+	wakeStreakSince time.Time
+	wokenSinceLock  bool
+	lastLockProbeAt time.Time
+	lockedState     bool
+	lockedKnown     bool
+	lastError       string
+	tracker         tracker
 	// frames is the recent-frame ring buffer shared with face login and the
 	// camera preview; it lets the server serve the camera while the guard is
 	// the only process allowed to hold the device.
@@ -710,6 +796,9 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	r.lastError = ""
 	r.detail = "守护中"
 	r.mu.Unlock()
+
+	r.maybeWake(ctx, verdict, settings, now, frame)
+
 	if !result.Lock {
 		return
 	}
@@ -732,6 +821,12 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	r.lastLockAt = now
 	r.lastLockReason = settings.Trigger
 	r.detail = triggerDetail(settings.Trigger)
+	// a fresh lock starts a new wake episode; the guard knows the screen is
+	// locked even when the platform has no cheap probe
+	r.wokenSinceLock = false
+	r.lastLockProbeAt = now
+	r.lockedState = true
+	r.lockedKnown = true
 	r.mu.Unlock()
 	r.manager.record(Event{
 		Kind: "lock", Reason: settings.Trigger,

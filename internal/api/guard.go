@@ -61,6 +61,9 @@ type guardConfigurationPayload struct {
 	Trigger          *string  `json:"trigger"`
 	TrustMode        *string  `json:"trust_mode"`
 	TrustedEmployees *[]int64 `json:"trusted_employee_ids"`
+	WakeOnTrusted    *bool    `json:"wake_on_trusted"`
+	WakeDelaySeconds *int     `json:"wake_delay_seconds"`
+	WakeCooldown     *int     `json:"wake_cooldown_seconds"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -92,6 +95,15 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.TrustedEmployees != nil {
 		settings.TrustedEmployeeIDs = *body.TrustedEmployees
 	}
+	if body.WakeOnTrusted != nil {
+		settings.WakeOnTrusted = *body.WakeOnTrusted
+	}
+	if body.WakeDelaySeconds != nil {
+		settings.WakeDelaySeconds = *body.WakeDelaySeconds
+	}
+	if body.WakeCooldown != nil {
+		settings.WakeCooldownSeconds = *body.WakeCooldown
+	}
 	// validate explicitly provided values before normalization: silently
 	// replacing an out-of-range value with a default would hide admin typos
 	if body.Source != nil && strings.TrimSpace(*body.Source) == "" {
@@ -109,6 +121,14 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.Trigger != nil && !guard.ValidTrigger(*body.Trigger) {
 		writeError(w, http.StatusUnprocessableEntity,
 			"触发条件只支持 unknown_face（出现未授信的人）、no_known_face（画面中没有授信的人）或 no_face（画面无人）")
+		return
+	}
+	if body.WakeDelaySeconds != nil && (*body.WakeDelaySeconds < 1 || *body.WakeDelaySeconds > 10) {
+		writeError(w, http.StatusUnprocessableEntity, "唤醒延迟需在 1-10 秒之间")
+		return
+	}
+	if body.WakeCooldown != nil && (*body.WakeCooldown < 5 || *body.WakeCooldown > 300) {
+		writeError(w, http.StatusUnprocessableEntity, "唤醒冷却需在 5-300 秒之间")
 		return
 	}
 	if body.TrustMode != nil && !guard.ValidTrustMode(*body.TrustMode) {
@@ -163,7 +183,10 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"lock_after_seconds", settings.LockAfterSeconds,
 		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger,
 		"trust_mode", settings.TrustMode,
-		"trusted_employees", len(settings.TrustedEmployeeIDs))
+		"trusted_employees", len(settings.TrustedEmployeeIDs),
+		"wake_on_trusted", settings.WakeOnTrusted,
+		"wake_delay_seconds", settings.WakeDelaySeconds,
+		"wake_cooldown_seconds", settings.WakeCooldownSeconds)
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 

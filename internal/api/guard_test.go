@@ -34,6 +34,21 @@ func (l *testLocker) Lock(context.Context) error {
 
 func (l *testLocker) Locked(context.Context) (bool, bool) { return false, true }
 
+// testWaker records wake requests instead of touching the display.
+type testWaker struct {
+	mu    sync.Mutex
+	wakes int
+}
+
+func (w *testWaker) Describe() string { return "test-waker" }
+
+func (w *testWaker) Wake(context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wakes++
+	return nil
+}
+
 func (l *testLocker) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -62,6 +77,7 @@ func guardTestServer(t *testing.T) (http.Handler, *guard.Manager, *store.Store, 
 			return guard.Verdict{}, nil
 		},
 		Locker: locker,
+		Waker:  &testWaker{},
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, err := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind: event.Kind, Reason: event.Reason,
@@ -297,5 +313,45 @@ func TestGuardTrustConfiguration(t *testing.T) {
 	}
 	if manager.Settings().TrustMode != guard.TrustModeAll {
 		t.Fatalf("trust mode all not applied: %+v", manager.Settings())
+	}
+}
+
+// TestGuardWakeConfiguration covers the wake-on-trusted settings: the wake
+// delay/cooldown are bounded and the status exposes the detected waker.
+func TestGuardWakeConfiguration(t *testing.T) {
+	handler, manager, _, _, photo := guardTestServer(t)
+
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"wake_on_trusted":       true,
+		"wake_delay_seconds":    3,
+		"wake_cooldown_seconds": 45,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("wake configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !manager.Settings().WakeOnTrusted || manager.Settings().WakeDelaySeconds != 3 {
+		t.Fatalf("wake settings not applied: %+v", manager.Settings())
+	}
+	status := decodeBody(t, recorder)
+	if status["wake_on_trusted"] != true {
+		t.Fatalf("status must expose wake_on_trusted: %v", status)
+	}
+	if status["waker"] != "test-waker" {
+		t.Fatalf("status must expose the wake mechanism: %v", status)
+	}
+
+	for _, body := range []map[string]any{
+		{"enabled": true, "wake_delay_seconds": 0},
+		{"enabled": true, "wake_delay_seconds": 11},
+		{"enabled": true, "wake_cooldown_seconds": 4},
+		{"enabled": true, "wake_cooldown_seconds": 301},
+	} {
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body %v must be rejected with 422, got %d: %s",
+				body, recorder.Code, recorder.Body.String())
+		}
 	}
 }

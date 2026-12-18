@@ -853,3 +853,59 @@ func createEmployeeOnly(t *testing.T, server *serverProcess, employeeNo, name st
 	}
 	return int64(employee["id"].(float64))
 }
+
+// TestE2EScreenGuardWakesForTrustedFace verifies the wake-on-trusted policy:
+// the guard locks for a stranger, then the person is enrolled (the camera now
+// sees a trusted face) and the guard must wake the locked display.
+func TestE2EScreenGuardWakesForTrustedFace(t *testing.T) {
+	lockMarker := filepath.Join(t.TempDir(), "locked")
+	wakeMarker := filepath.Join(t.TempDir(), "woke")
+	server := startServerWithEnv(t,
+		"FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+lockMarker,
+		"FACE_RECOGNITION_WAKE_COMMAND=printf woke > "+wakeMarker,
+	)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"lock_after_seconds":    1,
+		"cooldown_seconds":      60,
+		"trigger":               "unknown_face",
+		"wake_on_trusted":       true,
+		"wake_delay_seconds":    1,
+		"wake_cooldown_seconds": 5,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard with wake = %d: %v", status, payload)
+	}
+	if !waitForPath(t, lockMarker, 30*time.Second) {
+		t.Fatalf("the unknown face must lock the screen; status: %v", guardStatus(t, server))
+	}
+
+	// enroll the person in front of the camera: the guard must now wake the
+	// locked display instead of staying dark
+	if _, err := createEmployeeWithSample(t, server, "E2E-WAKE", "受信员工"); err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	if !waitForPath(t, wakeMarker, 30*time.Second) {
+		t.Fatalf("the trusted face must wake the display; status: %v", guardStatus(t, server))
+	}
+
+	status, page := getJSON(t, server, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	found := false
+	for _, item := range page["data"].([]any) {
+		event, ok := item.(map[string]any)
+		if ok && event["kind"] == "wake" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a wake must be audited: %v", page)
+	}
+}
