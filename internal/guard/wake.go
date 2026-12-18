@@ -69,7 +69,7 @@ func (r *run) maybeWake(ctx context.Context, verdict Verdict, settings Settings,
 	r.mu.Lock()
 	r.lastWakeAttemptAt = now
 	r.mu.Unlock()
-	if err := r.manager.waker.Wake(ctx); err != nil {
+	if err := r.manager.waker.Wake(ctx, r.revealUnlock(ctx)); err != nil {
 		r.setError("唤醒屏幕失败：" + err.Error())
 		r.manager.record(Event{
 			Kind: "wake_failed", Reason: "wake_on_trusted",
@@ -95,6 +95,18 @@ func (r *run) maybeWake(ctx context.Context, verdict Verdict, settings Settings,
 			"known_faces", verdict.Known, "unknown_faces", verdict.Unknown,
 			"waker", r.manager.waker.Describe())
 	}
+}
+
+// revealUnlock confirms the lock state right before waking: the analysis
+// probe is cached, and between that probe and the wake the user may have
+// unlocked, in which case Return would land in the focused application.
+func (r *run) revealUnlock(ctx context.Context) bool {
+	locker := r.manager.locker
+	if locker == nil {
+		return false
+	}
+	locked, known := locker.Locked(ctx)
+	return known && locked
 }
 
 // lockState probes the lock state, caching the answer for a couple of seconds.

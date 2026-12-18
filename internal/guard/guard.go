@@ -457,7 +457,13 @@ func (m *Manager) WakeDisplay(ctx context.Context) error {
 	if m.waker == nil {
 		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
 	}
-	if err := m.waker.Wake(ctx); err != nil {
+	reveal := false
+	if m.locker != nil {
+		if locked, known := m.locker.Locked(ctx); known && locked {
+			reveal = true
+		}
+	}
+	if err := m.waker.Wake(ctx, reveal); err != nil {
 		m.record(Event{Kind: "wake_failed", Reason: "manual_test"})
 		return err
 	}

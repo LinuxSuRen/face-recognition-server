@@ -19,7 +19,7 @@ func TestDetectWakerHonorsOverride(t *testing.T) {
 	if waker.Describe() != "自定义命令" {
 		t.Fatalf("describe = %q", waker.Describe())
 	}
-	if err := waker.Wake(context.Background()); err != nil {
+	if err := waker.Wake(context.Background(), false); err != nil {
 		t.Fatalf("wake: %v", err)
 	}
 	content, err := os.ReadFile(marker)
@@ -37,7 +37,7 @@ func TestWakeFailureCarriesCommandOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detect waker: %v", err)
 	}
-	err = waker.Wake(context.Background())
+	err = waker.Wake(context.Background(), false)
 	if err == nil {
 		t.Fatalf("expected a wake error")
 	}

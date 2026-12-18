@@ -24,11 +24,14 @@ const wakeTimeout = 5 * time.Second
 // Waker lights the display up again without unlocking the session. A wake
 // must never authenticate the user: the lock screen stays in charge.
 type Waker interface {
-	// Describe names the mechanism for the UI (e.g. "X11 DPMS（xset）").
+	// Describe names the mechanism for the UI (e.g. "X11 输入模拟（XTest）").
 	Describe() string
 	// Wake asks the platform to turn the display back on (or report user
-	// activity). It returns once the request was accepted.
-	Wake(ctx context.Context) error
+	// activity). revealUnlock may be true only when the screen is known to be
+	// locked: implementations may then send a key such as Return that brings
+	// the unlock prompt forward. When the lock state is unknown callers must
+	// pass false so the injected input cannot reach a normal application.
+	Wake(ctx context.Context, revealUnlock bool) error
 }
 
 // DetectWaker returns the platform wake mechanism, honoring EnvWakeCommand.
@@ -49,7 +52,7 @@ type commandWaker struct {
 func (w *commandWaker) Describe() string { return w.name }
 
 // Wake implements Waker.
-func (w *commandWaker) Wake(ctx context.Context) error {
+func (w *commandWaker) Wake(ctx context.Context, _ bool) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 	defer cancel()
 	output, err := run(ctx, w.wake)

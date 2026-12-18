@@ -15,21 +15,32 @@ import (
 
 // fakeWaker records wake requests instead of touching the display.
 type fakeWaker struct {
-	mu    sync.Mutex
-	wakes int
-	err   error
+	mu      sync.Mutex
+	wakes   int
+	err     error
+	reveals []bool
 }
 
 func (w *fakeWaker) Describe() string { return "test-waker" }
 
-func (w *fakeWaker) Wake(context.Context) error {
+func (w *fakeWaker) Wake(_ context.Context, revealUnlock bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.reveals = append(w.reveals, revealUnlock)
 	if w.err != nil {
 		return w.err
 	}
 	w.wakes++
 	return nil
+}
+
+func (w *fakeWaker) lastReveal() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.reveals) == 0 {
+		return false
+	}
+	return w.reveals[len(w.reveals)-1]
 }
 
 var errWakeTest = errors.New("wake command failed")
@@ -89,6 +100,9 @@ func TestGuardWakesForTrustedFaceWhileLocked(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	if got := waker.count(); got != 1 {
 		t.Fatalf("one lock episode must wake once, got %d", got)
+	}
+	if !waker.lastReveal() {
+		t.Fatalf("a confirmed locked screen must wake with the unlock prompt")
 	}
 	events := sink.snapshot()
 	found := false
@@ -249,6 +263,23 @@ func TestGuardManualWake(t *testing.T) {
 	events := sink.snapshot()
 	if len(events) != 1 || events[0].Kind != "wake" || events[0].Reason != "manual_test" {
 		t.Fatalf("manual wake must be audited: %+v", events)
+	}
+	if waker.lastReveal() {
+		t.Fatalf("an unlocked screen must wake with a harmless key, not Return")
+	}
+
+	lockedWaker := &fakeWaker{}
+	lockedManager := New(Options{
+		Settings: DefaultSettings(),
+		Analyzer: staticAnalyzer(Verdict{}),
+		Locker:   &fakeLocker{locked: true},
+		Waker:    lockedWaker,
+	})
+	if err := lockedManager.WakeDisplay(context.Background()); err != nil {
+		t.Fatalf("manual wake while locked: %v", err)
+	}
+	if !lockedWaker.lastReveal() {
+		t.Fatalf("a locked screen must receive Return so the unlock prompt shows")
 	}
 
 	noWaker := New(Options{

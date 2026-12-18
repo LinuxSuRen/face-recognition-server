@@ -42,7 +42,7 @@ type testWaker struct {
 
 func (w *testWaker) Describe() string { return "test-waker" }
 
-func (w *testWaker) Wake(context.Context) error {
+func (w *testWaker) Wake(context.Context, bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.wakes++

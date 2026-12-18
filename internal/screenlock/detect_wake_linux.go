@@ -24,14 +24,14 @@ func (w *x11Waker) Describe() string { return "X11 输入模拟（XTest）" }
 
 // Wake implements Waker. XTest is the reliable path; the xset calls remain as
 // a best-effort fallback for setups that really use plain DPMS.
-func (w *x11Waker) Wake(ctx context.Context) error {
+func (w *x11Waker) Wake(ctx context.Context, revealUnlock bool) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 	defer cancel()
 
 	xsetErr := runQuiet(ctx, "xset", "dpms", "force", "on")
 	runQuiet(ctx, "xset", "s", "reset")
 
-	err := fakeUserActivity()
+	err := fakeUserActivity(revealUnlock)
 	if err == nil {
 		return nil
 	}
@@ -42,9 +42,11 @@ func (w *x11Waker) Wake(ctx context.Context) error {
 	return fmt.Errorf("X11 唤醒屏幕失败：%w（DPMS 也失败：%v）", err, xsetErr)
 }
 
-// fakeUserActivity taps Shift_L: a harmless modifier on standard layouts that
-// wakes the display without typing anything or unlocking the session.
-func fakeUserActivity() error {
+// fakeUserActivity wakes the display with one synthetic key tap. When the
+// screen is known to be locked it taps Return, which brings the unlock prompt
+// forward ("press a key to unlock"); otherwise it taps Shift_L, a harmless
+// modifier that cannot activate, submit or type anything in a focused app.
+func fakeUserActivity(revealUnlock bool) error {
 	conn, err := xgb.NewConn()
 	if err != nil {
 		return fmt.Errorf("连接 X server：%w", err)
@@ -55,18 +57,27 @@ func fakeUserActivity() error {
 	}
 	setup := xproto.Setup(conn)
 	root := setup.DefaultScreen(conn).Root
-	const shiftLeft = 50
+	keycode := wakeKeycode(revealUnlock)
 	const currentTime = 0
-	if err := xtest.FakeInputChecked(conn, xproto.KeyPress, shiftLeft,
+	if err := xtest.FakeInputChecked(conn, xproto.KeyPress, keycode,
 		currentTime, root, 0, 0, 0).Check(); err != nil {
 		return fmt.Errorf("注入按键：%w", err)
 	}
-	if err := xtest.FakeInputChecked(conn, xproto.KeyRelease, shiftLeft,
+	if err := xtest.FakeInputChecked(conn, xproto.KeyRelease, keycode,
 		currentTime, root, 0, 0, 0).Check(); err != nil {
 		return fmt.Errorf("释放按键：%w", err)
 	}
 	conn.Sync()
 	return nil
+}
+
+// wakeKeycode is the synthetic key sent by the X11 waker. Return reveals the
+// unlock prompt on a locked GNOME screen; Shift_L only produces user activity.
+func wakeKeycode(revealUnlock bool) byte {
+	if revealUnlock {
+		return 36 // Return
+	}
+	return 50 // Shift_L
 }
 
 // runQuiet runs one helper command, returning its error for diagnostics.
