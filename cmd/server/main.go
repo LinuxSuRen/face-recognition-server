@@ -27,6 +27,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
 	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
+	"github.com/LinuxSuRen/face-recognition-server/internal/service"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -34,6 +35,16 @@ import (
 var version = "dev"
 
 func main() {
+	// Service-management subcommands must be handled before config.Load and
+	// flag parsing so they do not start a second server by accident.
+	if handled, err := service.Dispatch(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "服务命令失败:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
