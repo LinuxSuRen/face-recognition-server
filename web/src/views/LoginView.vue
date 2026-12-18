@@ -1,6 +1,6 @@
 <script setup>
-import {nextTick, onMounted, onUnmounted, reactive, ref} from 'vue'
-import {api, meApi} from '../api'
+import {computed, nextTick, onMounted, onUnmounted, reactive, ref} from 'vue'
+import {api, authApi, meApi} from '../api'
 import {friendlyError} from '../errors'
 
 const tab = ref('password') // password | face
@@ -15,6 +15,13 @@ const cameraVideo = ref(null)
 let cameraStream = null
 let faceTimer = null
 let faceBusy = false
+// server camera reuse: while the screen guard owns the device the browser
+// cannot open it, so login asks the server for frames instead
+const serverCamera = reactive({available: false, reason: '', tick: 0})
+const usingServerCamera = ref(false)
+const previewOk = ref(false)
+let serverPreviewTimer = null
+const previewUrl = computed(() => `/api/v1/auth/camera/frame?t=${serverCamera.tick}`)
 
 onMounted(async () => {
   try {
@@ -25,7 +32,18 @@ onMounted(async () => {
   } catch {
     // ignore: stay on the login form
   }
+  loadCameraStatus()
 })
+
+async function loadCameraStatus() {
+  try {
+    const data = await authApi.cameraStatus()
+    serverCamera.available = Boolean(data.available)
+    serverCamera.reason = data.reason || ''
+  } catch {
+    serverCamera.available = false
+  }
+}
 
 onUnmounted(stopFaceLogin)
 
@@ -59,8 +77,56 @@ function switchTab(name) {
 
 async function startFaceLogin() {
   if (face.running || face.starting) return
+  if (serverCamera.available) {
+    startServerFaceLogin()
+    return
+  }
+  startBrowserFaceLogin()
+}
+
+function startServerFaceLogin() {
+  usingServerCamera.value = true
+  previewOk.value = false
+  face.starting = false
+  face.running = true
+  face.reason = ''
+  hint.value = '正在通过本机摄像头识别人脸…'
+  serverCamera.tick = Date.now()
+  serverPreviewTimer = setInterval(() => {
+    serverCamera.tick = Date.now()
+  }, 700)
+  const interval = session.livenessEnabled ? 4500 : 2000
+  faceTimer = setInterval(attemptServerFaceLogin, interval)
+  attemptServerFaceLogin()
+}
+
+async function attemptServerFaceLogin() {
+  if (faceBusy) return
+  faceBusy = true
+  try {
+    await authApi.serverFaceLogin()
+    stopFaceLogin()
+    window.location.href = '/'
+  } catch (err) {
+    const message = String((err && err.message) || '')
+    if (/仅限本机|摄像头不可用|摄像头正被|未找到摄像头|识别引擎|自测模式/.test(message)) {
+      // the server camera cannot serve this login: fall back to the browser
+      serverCamera.available = false
+      stopFaceLogin()
+      startBrowserFaceLogin()
+      face.reason = '本机摄像头不可用，已切换为浏览器摄像头'
+      return
+    }
+    hint.value = friendlyError(err)
+  } finally {
+    faceBusy = false
+  }
+}
+
+async function startBrowserFaceLogin() {
   face.starting = true
   face.reason = ''
+  usingServerCamera.value = false
   try {
     cameraStream = await navigator.mediaDevices.getUserMedia({
       video: {width: {ideal: 1280}, height: {ideal: 720}},
@@ -93,6 +159,11 @@ function stopFaceLogin() {
     clearInterval(faceTimer)
     faceTimer = null
   }
+  if (serverPreviewTimer) {
+    clearInterval(serverPreviewTimer)
+    serverPreviewTimer = null
+  }
+  usingServerCamera.value = false
   if (cameraStream) {
     cameraStream.getTracks().forEach((track) => track.stop())
     cameraStream = null
@@ -181,12 +252,25 @@ async function attemptFaceLogin() {
 
       <template v-else>
         <div class="camera">
-          <video v-if="face.running" ref="cameraVideo" playsinline muted></video>
+          <div v-if="usingServerCamera && face.running" class="server-camera">
+            <img
+              v-show="previewOk"
+              :src="previewUrl"
+              alt="本机摄像头画面"
+              @load="previewOk = true"
+              @error="previewOk = false"
+            />
+            <span v-if="!previewOk" class="muted">正在打开本机摄像头…</span>
+          </div>
+          <video v-else-if="face.running" ref="cameraVideo" playsinline muted></video>
           <div v-else class="camera-off muted">
             {{ face.starting ? '正在打开摄像头…' : (face.reason || '摄像头未启动') }}
           </div>
         </div>
         <p v-if="hint || face.reason" class="hint">{{ face.reason || hint }}</p>
+        <p v-if="serverCamera.available && !face.running" class="muted small">
+          将使用本机（服务端）摄像头刷脸，无需浏览器摄像头授权。
+        </p>
         <p class="muted small">未绑定人脸的账号需先在登录后前往“我的人脸”录入。</p>
       </template>
     </form>
@@ -284,10 +368,19 @@ async function attemptFaceLogin() {
   justify-content: center;
 }
 
-.camera video {
+.camera video,
+.camera img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.server-camera {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .hint {

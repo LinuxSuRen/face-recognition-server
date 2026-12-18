@@ -155,3 +155,12 @@ export const guardApi = {
     return request(`/api/v1/guard/events${queryString(params)}`)
   },
 }
+
+export const authApi = {
+  cameraStatus() {
+    return request('/api/v1/auth/camera')
+  },
+  serverFaceLogin() {
+    return request('/api/v1/auth/face-login/capture', {method: 'POST'})
+  },
+}
