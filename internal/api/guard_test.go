@@ -237,3 +237,65 @@ func TestGuardRoutesRequireAdminWhenAuthIsOn(t *testing.T) {
 		t.Fatalf("guard status without a session must be 401, got %d", recorder.Code)
 	}
 }
+
+// TestGuardTrustConfiguration covers the admin trust allowlist: only selected
+// employees count as trusted, and invalid selections are rejected.
+func TestGuardTrustConfiguration(t *testing.T) {
+	handler, manager, faces, _, photo := guardTestServer(t)
+	ctx := context.Background()
+	trusted, err := faces.CreateEmployee(ctx, "E100", "张三", "巡检班", true)
+	if err != nil {
+		t.Fatalf("creating trusted employee: %v", err)
+	}
+	disabled, err := faces.CreateEmployee(ctx, "E101", "离职", "", false)
+	if err != nil {
+		t.Fatalf("creating disabled employee: %v", err)
+	}
+
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo,
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(trusted.ID)},
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.Settings().TrustMode != guard.TrustModeAllowlist {
+		t.Fatalf("trust mode not applied: %+v", manager.Settings())
+	}
+	if ids := manager.Settings().TrustedEmployeeIDs; len(ids) != 1 || ids[0] != trusted.ID {
+		t.Fatalf("trusted ids not applied: %v", ids)
+	}
+	status := decodeBody(t, recorder)
+	if status["trust_mode"] != "allowlist" {
+		t.Fatalf("status must expose the trust mode: %v", status)
+	}
+
+	// explicit rejections
+	for _, body := range []map[string]any{
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{}},
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{float64(99999)}},
+		{"enabled": true, "trust_mode": "allowlist", "trusted_employee_ids": []any{float64(disabled.ID)}},
+		{"enabled": true, "trust_mode": "nobody"},
+	} {
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body %v must be rejected with 422, got %d: %s",
+				body, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	// switching back to "all" keeps the list for a later switch but trusts
+	// every enrolled person again
+	recorder = doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":    true,
+		"trust_mode": "all",
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("trust mode all = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.Settings().TrustMode != guard.TrustModeAll {
+		t.Fatalf("trust mode all not applied: %+v", manager.Settings())
+	}
+}

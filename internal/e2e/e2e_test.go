@@ -752,3 +752,104 @@ func TestE2EServerCameraLoginClassification(t *testing.T) {
 		t.Fatalf("preview on a self-test source = %d", status)
 	}
 }
+
+// TestE2EScreenGuardAllowlist verifies the trust allowlist end to end: an
+// employee outside the list is a stranger and arms the "no trusted person"
+// trigger, while a selected employee keeps the screen unlocked.
+func TestE2EScreenGuardAllowlist(t *testing.T) {
+	// phase 1: the camera sees the enrolled employee, but the allowlist names
+	// somebody else, so nobody trusted is in view -> lock
+	marker := filepath.Join(t.TempDir(), "locked-untrusted")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	if _, err := createEmployeeWithSample(t, server, "E2E-TRUSTED", "受信员工"); err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	outsiderID := createEmployeeOnly(t, server, "E2E-OUTSIDER", "清单外员工")
+
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo,
+		"lock_after_seconds":   1,
+		"cooldown_seconds":     60,
+		"trigger":              "no_known_face",
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(outsiderID)},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %v", status, payload)
+	}
+	if !waitForPath(t, marker, 30*time.Second) {
+		t.Fatalf("an employee outside the allowlist must be treated as a stranger; status: %v",
+			guardStatus(t, server))
+	}
+
+	// phase 2: fresh server, the allowlist contains the enrolled employee, so
+	// a trusted person is in view and the guard stays quiet
+	marker2 := filepath.Join(t.TempDir(), "locked-trusted")
+	server2 := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker2)
+	t.Cleanup(func() {
+		postJSON(t, server2, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo2 := writeSamplePhoto(t)
+	trustedID, err := createEmployeeWithSample(t, server2, "E2E-TRUSTED2", "受信员工2")
+	if err != nil {
+		t.Fatalf("enrolling the trusted employee: %v", err)
+	}
+	status, payload = postJSON(t, server2, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":              true,
+		"source":               "image:" + photo2,
+		"lock_after_seconds":   1,
+		"cooldown_seconds":     60,
+		"trigger":              "no_known_face",
+		"trust_mode":           "allowlist",
+		"trusted_employee_ids": []any{float64(trustedID)},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("allowlist configuration = %d: %v", status, payload)
+	}
+	time.Sleep(8 * time.Second)
+	if _, statErr := os.Stat(marker2); statErr == nil {
+		t.Fatalf("the allowlisted employee must keep the screen unlocked; status: %v",
+			guardStatus(t, server2))
+	}
+	status, page := getJSON(t, server2, "/api/v1/guard/events")
+	if status != http.StatusOK {
+		t.Fatalf("guard events = %d", status)
+	}
+	if total, ok := page["total"].(float64); ok && total != 0 {
+		t.Fatalf("no guard events expected while a trusted employee is in view: %v", page)
+	}
+}
+
+// createEmployeeWithSample creates an employee and enrolls the shared sample
+// photo under it.
+func createEmployeeWithSample(t *testing.T, server *serverProcess, employeeNo, name string) (int64, error) {
+	t.Helper()
+	status, employee := postJSON(t, server, "POST", "/api/v1/faces/employees",
+		map[string]any{"employee_no": employeeNo, "name": name})
+	if status != http.StatusCreated {
+		return 0, fmt.Errorf("create employee %s = %d: %v", employeeNo, status, employee)
+	}
+	id := int64(employee["id"].(float64))
+	status, sample := postFile(t, server,
+		fmt.Sprintf("/api/v1/faces/employees/%d/samples", id), "file", sampleImg)
+	if status != http.StatusCreated {
+		return 0, fmt.Errorf("sample upload for %s = %d: %v", employeeNo, status, sample)
+	}
+	return id, nil
+}
+
+// createEmployeeOnly creates an employee without any face sample.
+func createEmployeeOnly(t *testing.T, server *serverProcess, employeeNo, name string) int64 {
+	t.Helper()
+	status, employee := postJSON(t, server, "POST", "/api/v1/faces/employees",
+		map[string]any{"employee_no": employeeNo, "name": name})
+	if status != http.StatusCreated {
+		t.Fatalf("create employee %s = %d: %v", employeeNo, status, employee)
+	}
+	return int64(employee["id"].(float64))
+}

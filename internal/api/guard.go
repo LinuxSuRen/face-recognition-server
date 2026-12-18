@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -53,11 +54,13 @@ func (api *guardAPI) sources(w http.ResponseWriter, _ *http.Request) {
 // guardConfigurationPayload patches the guard settings; omitted fields keep
 // their current value.
 type guardConfigurationPayload struct {
-	Enabled          *bool   `json:"enabled"`
-	Source           *string `json:"source"`
-	LockAfterSeconds *int    `json:"lock_after_seconds"`
-	CooldownSeconds  *int    `json:"cooldown_seconds"`
-	Trigger          *string `json:"trigger"`
+	Enabled          *bool    `json:"enabled"`
+	Source           *string  `json:"source"`
+	LockAfterSeconds *int     `json:"lock_after_seconds"`
+	CooldownSeconds  *int     `json:"cooldown_seconds"`
+	Trigger          *string  `json:"trigger"`
+	TrustMode        *string  `json:"trust_mode"`
+	TrustedEmployees *[]int64 `json:"trusted_employee_ids"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -83,6 +86,12 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.Trigger != nil {
 		settings.Trigger = *body.Trigger
 	}
+	if body.TrustMode != nil {
+		settings.TrustMode = *body.TrustMode
+	}
+	if body.TrustedEmployees != nil {
+		settings.TrustedEmployeeIDs = *body.TrustedEmployees
+	}
 	// validate explicitly provided values before normalization: silently
 	// replacing an out-of-range value with a default would hide admin typos
 	if body.Source != nil && strings.TrimSpace(*body.Source) == "" {
@@ -99,8 +108,37 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	if body.Trigger != nil && !guard.ValidTrigger(*body.Trigger) {
 		writeError(w, http.StatusUnprocessableEntity,
-			"触发条件只支持 unknown_face（陌生人）、no_known_face（已录入的人离开）或 no_face（画面无人）")
+			"触发条件只支持 unknown_face（出现未授信的人）、no_known_face（画面中没有授信的人）或 no_face（画面无人）")
 		return
+	}
+	if body.TrustMode != nil && !guard.ValidTrustMode(*body.TrustMode) {
+		writeError(w, http.StatusUnprocessableEntity,
+			"信任策略只支持 all（全部已录入人员）或 allowlist（仅指定员工名单）")
+		return
+	}
+	if body.TrustedEmployees != nil && body.TrustMode == nil &&
+		api.manager.Settings().TrustMode == guard.TrustModeAllowlist {
+		// the caller updates just the list; validate it against the enabled mode
+		settings.TrustMode = guard.TrustModeAllowlist
+	}
+	if settings.TrustMode == guard.TrustModeAllowlist {
+		if len(settings.TrustedEmployeeIDs) == 0 {
+			writeError(w, http.StatusUnprocessableEntity, "信任名单为空：请至少选择一名授信员工")
+			return
+		}
+		for _, id := range settings.TrustedEmployeeIDs {
+			employee, err := api.store.GetEmployee(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusUnprocessableEntity,
+					fmt.Sprintf("信任名单中的员工不存在（id=%d）", id))
+				return
+			}
+			if !employee.Enabled {
+				writeError(w, http.StatusUnprocessableEntity,
+					fmt.Sprintf("信任名单中的员工已停用（%s）", employee.Name))
+				return
+			}
+		}
 	}
 	settings = settings.Normalized()
 	if err := settings.Validate(); err != nil {
@@ -123,7 +161,9 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	api.logger.Info("[guard] settings updated",
 		"enabled", settings.Enabled, "source", settings.Source,
 		"lock_after_seconds", settings.LockAfterSeconds,
-		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger)
+		"cooldown_seconds", settings.CooldownSeconds, "trigger", settings.Trigger,
+		"trust_mode", settings.TrustMode,
+		"trusted_employees", len(settings.TrustedEmployeeIDs))
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 

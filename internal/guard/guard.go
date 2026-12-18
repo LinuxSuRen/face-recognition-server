@@ -44,6 +44,10 @@ const (
 	TriggerNoFace = "no_face"
 	// DefaultTrigger keeps the original stranger-triggered behaviour.
 	DefaultTrigger = TriggerUnknownFace
+	// TrustModeAll trusts every enrolled employee and platform-bound face.
+	TrustModeAll = "all"
+	// TrustModeAllowlist trusts only the employees an admin selected.
+	TrustModeAllowlist = "allowlist"
 	// DefaultAnalysisEvery paces recognition; the guard always analyzes the
 	// newest frame, so a slow engine never builds a backlog.
 	DefaultAnalysisEvery = 700 * time.Millisecond
@@ -60,6 +64,9 @@ const (
 	SettingLockAfter = "guard_lock_after_seconds"
 	SettingCooldown  = "guard_cooldown_seconds"
 	SettingTrigger   = "guard_trigger"
+	SettingTrustMode = "guard_trust_mode"
+	// SettingTrustedEmployees stores the allowlist employee ids.
+	SettingTrustedEmployees = "guard_trusted_employees"
 )
 
 // Settings are the persisted guard preferences.
@@ -71,6 +78,11 @@ type Settings struct {
 	// Trigger picks what arms the guard: unknown_face (default),
 	// no_known_face or no_face.
 	Trigger string `json:"trigger"`
+	// TrustMode decides who counts as trusted: all enrolled people (default)
+	// or only the employees in TrustedEmployeeIDs.
+	TrustMode string `json:"trust_mode"`
+	// TrustedEmployeeIDs is the allowlist used by TrustModeAllowlist.
+	TrustedEmployeeIDs []int64 `json:"trusted_employee_ids"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -80,6 +92,7 @@ func DefaultSettings() Settings {
 		LockAfterSeconds: DefaultLockAfterSeconds,
 		CooldownSeconds:  DefaultCooldownSeconds,
 		Trigger:          DefaultTrigger,
+		TrustMode:        TrustModeAll,
 	}
 }
 
@@ -100,6 +113,25 @@ func (s Settings) withDefaults() Settings {
 	if !ValidTrigger(s.Trigger) {
 		s.Trigger = defaults.Trigger
 	}
+	if !ValidTrustMode(s.TrustMode) {
+		s.TrustMode = defaults.TrustMode
+	}
+	// normalise the allowlist: positive, de-duplicated, stable order
+	if s.TrustMode == TrustModeAllowlist {
+		seen := make(map[int64]struct{}, len(s.TrustedEmployeeIDs))
+		ids := make([]int64, 0, len(s.TrustedEmployeeIDs))
+		for _, id := range s.TrustedEmployeeIDs {
+			if id <= 0 {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		s.TrustedEmployeeIDs = ids
+	}
 	return s
 }
 
@@ -112,6 +144,15 @@ func ValidTrigger(trigger string) bool {
 	return false
 }
 
+// ValidTrustMode reports whether mode is a supported trust policy.
+func ValidTrustMode(mode string) bool {
+	switch mode {
+	case TrustModeAll, TrustModeAllowlist:
+		return true
+	}
+	return false
+}
+
 // Validate rejects unusable configuration with user-facing copy. It also
 // checks the video source eagerly, so "the picture path is wrong" or
 // "ffmpeg is missing" surfaces when saving the settings instead of silently
@@ -119,7 +160,10 @@ func ValidTrigger(trigger string) bool {
 func (s Settings) Validate() error {
 	normalized := s.withDefaults()
 	if s.Trigger != "" && !ValidTrigger(s.Trigger) {
-		return errors.New("触发条件只支持 unknown_face（陌生人）、no_known_face（已录入的人离开）或 no_face（画面无人）")
+		return errors.New("触发条件只支持 unknown_face（出现未授信的人）、no_known_face（画面中没有授信的人）或 no_face（画面无人）")
+	}
+	if normalized.TrustMode == TrustModeAllowlist && len(normalized.TrustedEmployeeIDs) == 0 {
+		return errors.New("信任名单为空：请至少选择一名授信员工")
 	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
@@ -137,9 +181,9 @@ func triggerDetail(trigger string) string {
 	case TriggerNoFace:
 		return "画面中无人，已锁定屏幕"
 	case TriggerNoKnownFace:
-		return "画面中没有已录入的人，已锁定屏幕"
+		return "画面中没有授信的人，已锁定屏幕"
 	default:
-		return "检测到未录入人脸，已锁定屏幕"
+		return "检测到未授信的人脸，已锁定屏幕"
 	}
 }
 
@@ -432,6 +476,14 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 	settings.CooldownSeconds = int(st.GetSettingFloat(ctx, SettingCooldown,
 		float64(settings.CooldownSeconds)))
 	settings.Trigger = st.GetSettingString(ctx, SettingTrigger, settings.Trigger)
+	if stored, err := st.GetSettings(ctx); err == nil {
+		if mode, ok := stored[SettingTrustMode].(string); ok && mode != "" {
+			settings.TrustMode = mode
+		}
+		if raw, ok := stored[SettingTrustedEmployees].([]any); ok {
+			settings.TrustedEmployeeIDs = int64List(raw)
+		}
+	}
 	return settings.withDefaults()
 }
 
@@ -443,7 +495,26 @@ func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error
 		SettingLockAfter: float64(settings.LockAfterSeconds),
 		SettingCooldown:  float64(settings.CooldownSeconds),
 		SettingTrigger:   settings.Trigger,
+		SettingTrustMode: settings.TrustMode,
+		// JSON round-trips through []any, so store the ids as a plain list
+		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})
+}
+
+// int64List converts a JSON-decoded array into employee ids.
+func int64List(values []any) []int64 {
+	ids := make([]int64, 0, len(values))
+	for _, value := range values {
+		switch typed := value.(type) {
+		case float64:
+			ids = append(ids, int64(typed))
+		case int64:
+			ids = append(ids, typed)
+		case int:
+			ids = append(ids, int64(typed))
+		}
+	}
+	return ids
 }
 
 // record persists one audit event with the snapshot, tolerating a nil sink.
