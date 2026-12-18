@@ -948,3 +948,38 @@ func TestE2EScreenGuardEyesOpen(t *testing.T) {
 		t.Fatalf("the enrolled employee must be recognised with open eyes: %v", guardPage)
 	}
 }
+
+// TestE2EScreenGuardPresenceDelaysLock verifies the presence-aware absence
+// delay: a stranger (a face, but nobody trusted) keeps the screen unlocked
+// for present_multiplier × lock_after_seconds instead of the base delay.
+func TestE2EScreenGuardPresenceDelaysLock(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "locked-presence")
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=printf locked > "+marker)
+	t.Cleanup(func() {
+		postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{"enabled": false})
+	})
+	photo := writeSamplePhoto(t)
+	// an employee without an enrolled face: the sample photo is a stranger
+	createEmployeeOnly(t, server, "E2E-NOFACE", "无人脸员工")
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled":               true,
+		"source":                "image:" + photo,
+		"lock_after_seconds":    2,
+		"cooldown_seconds":      60,
+		"trigger":               "no_known_face",
+		"present_multiplier":    3,
+		"trusted_grace_seconds": 0,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("enabling the guard with presence-aware delay = %d: %v", status, payload)
+	}
+	// base delay is 2 s; 3.5 s would already be locked without the extension
+	time.Sleep(3500 * time.Millisecond)
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatalf("a stranger still in view must not lock at the base delay; status: %v",
+			guardStatus(t, server))
+	}
+	if !waitForPath(t, marker, 15*time.Second) {
+		t.Fatalf("the extended delay must eventually lock; status: %v", guardStatus(t, server))
+	}
+}

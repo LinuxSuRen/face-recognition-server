@@ -55,19 +55,21 @@ func (api *guardAPI) sources(w http.ResponseWriter, _ *http.Request) {
 // guardConfigurationPayload patches the guard settings; omitted fields keep
 // their current value.
 type guardConfigurationPayload struct {
-	Enabled            *bool    `json:"enabled"`
-	Source             *string  `json:"source"`
-	LockAfterSeconds   *int     `json:"lock_after_seconds"`
-	CooldownSeconds    *int     `json:"cooldown_seconds"`
-	Trigger            *string  `json:"trigger"`
-	TrustMode          *string  `json:"trust_mode"`
-	TrustedEmployees   *[]int64 `json:"trusted_employee_ids"`
-	WakeOnTrusted      *bool    `json:"wake_on_trusted"`
-	RequireEyesOpen    *bool    `json:"require_eyes_open"`
-	EyesIdleSeconds    *int     `json:"eyes_idle_seconds"`
-	EyesConfirmSeconds *int     `json:"eyes_confirm_seconds"`
-	WakeDelaySeconds   *int     `json:"wake_delay_seconds"`
-	WakeCooldown       *int     `json:"wake_cooldown_seconds"`
+	Enabled             *bool    `json:"enabled"`
+	Source              *string  `json:"source"`
+	LockAfterSeconds    *int     `json:"lock_after_seconds"`
+	CooldownSeconds     *int     `json:"cooldown_seconds"`
+	Trigger             *string  `json:"trigger"`
+	TrustMode           *string  `json:"trust_mode"`
+	TrustedEmployees    *[]int64 `json:"trusted_employee_ids"`
+	WakeOnTrusted       *bool    `json:"wake_on_trusted"`
+	RequireEyesOpen     *bool    `json:"require_eyes_open"`
+	EyesIdleSeconds     *int     `json:"eyes_idle_seconds"`
+	EyesConfirmSeconds  *int     `json:"eyes_confirm_seconds"`
+	WakeDelaySeconds    *int     `json:"wake_delay_seconds"`
+	WakeCooldown        *int     `json:"wake_cooldown_seconds"`
+	PresentMultiplier   *float64 `json:"present_multiplier"`
+	TrustedGraceSeconds *int     `json:"trusted_grace_seconds"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -134,6 +136,12 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	if body.WakeCooldown != nil {
 		settings.WakeCooldownSeconds = *body.WakeCooldown
+	}
+	if body.PresentMultiplier != nil {
+		settings.PresentMultiplier = *body.PresentMultiplier
+	}
+	if body.TrustedGraceSeconds != nil {
+		settings.TrustedGraceSeconds = *body.TrustedGraceSeconds
 	}
 	// validate explicitly provided values before normalization: silently
 	// replacing an out-of-range value with a default would hide admin typos
@@ -220,7 +228,9 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"wake_cooldown_seconds", settings.WakeCooldownSeconds,
 		"require_eyes_open", settings.RequireEyesOpen,
 		"eyes_idle_seconds", settings.EyesIdleSeconds,
-		"eyes_confirm_seconds", settings.EyesConfirmSeconds)
+		"eyes_confirm_seconds", settings.EyesConfirmSeconds,
+		"present_multiplier", settings.PresentMultiplier,
+		"trusted_grace_seconds", settings.TrustedGraceSeconds)
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 
