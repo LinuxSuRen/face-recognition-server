@@ -233,10 +233,16 @@ How a lock happens:
 - when 闭眼时视为不在场 is enabled, a trusted face with closed eyes no longer
   counts as "a trusted person is present": combined with the
   「画面中没有授信的人」 trigger the screen locks after the configured delay,
-  so resting with eyes closed protects the screen. The policy needs the eye
-  state model: if it is missing the toggle stays disabled, and an unreadable
-  eye state (tiny or turned-away face) also counts as not present while the
-  policy is on;
+  so resting with eyes closed protects the screen. The eye state is decided
+  by several roll-aligned crops per eye plus an iris-visibility check, and it
+  is deliberately biased towards "open": a closed verdict needs every crop to
+  disagree and no iris-like blob, so a noisy frame cannot lock the screen.
+  The policy only applies after the keyboard/mouse has been idle for
+  键鼠空闲门控 seconds (default 60; 0 = always) and after 闭眼确认时长 seconds
+  (default 8) of consistently closed frames. It needs the eye state model: if
+  it is missing the toggle stays disabled, and the policy also stays inactive
+  when idleness cannot be measured (e.g. Wayland or a service without an X11
+  session);
 - when 授信人出现时点亮屏幕 is enabled, a trusted face in front of the locked
   or blanked screen turns the display back on after the configured delay. The
   session stays locked — the guard never authenticates anybody, so a password,
@@ -259,6 +265,8 @@ stored in the database, so they survive restarts:
 | 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
 | 授信人出现时点亮屏幕 | 关闭 | wake the display for a trusted face while the screen is locked (`guard_wake_on_trusted`); 唤醒延迟 2 s, 唤醒冷却 30 s. The session stays locked |
 | 闭眼时视为不在场 | 关闭 | treat a trusted face with closed eyes as "not present" (`guard_require_eyes_open`), so resting with eyes closed locks the screen; requires the eye-state model and an enabled engine |
+| 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
+| 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
 
 Wake support depends on the desktop. On Linux/X11 the guard injects one
 synthetic key through XTest, i.e. it wakes the display exactly like a real
@@ -280,9 +288,11 @@ wake is recorded as 点亮失败 in the audit trail and shown on the guard page;
 屏幕守护 → 立即测试点亮 verifies the mechanism without locking the screen.
 
 The eye-state policy is enabled in 屏幕守护 → 闭眼时视为不在场. It is only
-available when the engine loaded `open_closed_eye.onnx`; the guard treats
-both "eyes closed" and "eye state unreadable" as not present, which is the
-safe direction for a lock policy. Wake-on-trusted and the eye policy are
+available when the engine loaded `open_closed_eye.onnx`. Unreadable eye states
+are ignored (they never count as absent, so a bad crop cannot lock the
+screen); only consistently closed eyes do. The idle gate keeps the policy off
+while the user is typing or scrolling, and the confirmation window suppresses
+single-frame misclassifications. Wake-on-trusted and the eye policy are
 independent.
 
 The allowlist is edited in 屏幕守护 → 信任名单: pick “仅限指定的员工清单”,
