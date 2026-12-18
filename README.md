@@ -41,7 +41,11 @@ images are stored with their 128-d normalized embeddings.
 - **Screen guard** (屏幕守护): an optional background watch of one local
   camera that **locks the desktop** when a face that is not enrolled stays
   in front of it — with a trigger delay, a cooldown and an audited frame
-  snapshot per lock.
+  snapshot per lock. The login page can **reuse the guard's camera stream**,
+  so face login keeps working while the guard owns the device.
+- **Stranger auto-enrollment**: unknown faces seen repeatedly are promoted to
+  employee profiles (flagged `auto_enrolled`); the screen guard deliberately
+  does not trust those profiles.
 - **External recognition API** with bearer tokens (scopes `verify`,
   `identify`, `enroll`) so other systems can add face login on top of this
   platform.
@@ -210,6 +214,38 @@ docker run -d -p 8080:8080 -v face-data:/app/data \
 and set `FACE_RECOGNITION_LOCK_COMMAND` when the container user does not
 match the desktop session.
 
+### Server-camera face login (camera reuse)
+
+A UVC camera usually allows only one streaming process. While the guard owns
+`/dev/video0` the browser can no longer open it, which used to break face
+login. The login page therefore reuses the guard's stream:
+
+- `GET /api/v1/auth/camera` reports whether the server camera is usable for
+  this client (`allowed`, `available`, `owner`, `reason`);
+- when it is, 人脸登录 asks the server to capture and verify the face
+  (`POST /api/v1/auth/face-login/capture`) instead of calling
+  `getUserMedia`, with a live preview from `GET /api/v1/auth/camera/frame`;
+- otherwise — remote client, still-picture self-test source, camera busy or
+  engine missing — the page falls back to the browser camera, so nothing
+  regresses for remote users;
+- passive liveness uses four frames spread over ~1.35 s taken from the
+  guard's ring buffer, so the multi-frame check keeps working too.
+
+Security scope: the server camera sees the person in front of the machine, so
+the capture endpoints only serve the configured client networks — loopback by
+default. `FACE_RECOGNITION_SERVER_CAMERA_LOGIN` controls it:
+
+| Value | Meaning |
+| --- | --- |
+| `loopback` (default) | only `127.0.0.0/8` and `::1/128` |
+| `disabled` | server-camera login off, browser camera only |
+| `10.0.0.0/8,192.168.1.5` | explicit allow list (CIDR or single IP) |
+
+The gate reads the peer address, never `X-Forwarded-For`, and attempts are
+throttled per client (`429` when hammered). Auto-enrolled strangers (profiles
+created by the stranger tracker) are not trusted by the guard: a person seen
+a few times must not become an allowed person in front of the locked screen.
+
 ## Initial admin credential
 
 There is no default password. The first boot (when the `users` table is still
@@ -248,6 +284,7 @@ vault from then on.
 | `FACE_RECOGNITION_AUTH` | `enabled` | session auth for management endpoints; `disabled` is the single-user escape hatch |
 | `FACE_RECOGNITION_ADMIN_PASSWORD` | random, issued once | bootstrap admin password on first boot (no default password; the generated one is printed once and kept in `initial-admin-password`, 0600) |
 | `FACE_RECOGNITION_LOCK_COMMAND` | platform default | shell command the screen guard runs to lock the screen (see Screen guard) |
+| `FACE_RECOGNITION_SERVER_CAMERA_LOGIN` | `loopback` | client networks allowed to use the server camera for face login: `loopback`, `disabled` or a comma separated CIDR list |
 | `FACE_RECOGNITION_OIDC_ISSUER` | — | OIDC issuer URL (e.g. home-gate); enables SSO |
 | `FACE_RECOGNITION_OIDC_CLIENT_ID` | — | OIDC client id |
 | `FACE_RECOGNITION_OIDC_CLIENT_SECRET` | — | OIDC client secret |
@@ -292,6 +329,9 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/guard/frame` | newest camera frame as JPEG (admin) |
 | GET | `/api/v1/guard/events` | paged lock audit trail (admin) |
 | GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
+| GET | `/api/v1/auth/camera` | server-camera availability for face login (public, loopback by default) |
+| GET | `/api/v1/auth/camera/frame` | newest guarded frame as the login preview (public, same scope) |
+| POST | `/api/v1/auth/face-login/capture` | capture from the server camera → session cookie (public, same scope) |
 
 The UI communicates the same contract in Chinese; backend errors carry
 stable English `detail` phrases that the frontend maps to friendly copy.
@@ -308,7 +348,8 @@ internal/recognizer   matching (max-template cosine) + enrollment selection
 internal/store        SQLite registry (employees + face_templates)
 internal/api          HTTP handlers, SSE, RTSP enrollment controller
 internal/rtsp         ffmpeg subprocess, latest-frame sessions, events
-internal/guard        local screen guard: camera source, verdict debounce,
+internal/guard        local screen guard: camera source and shared camera
+                      provider for face login, verdict debounce,
                       cooldown, audit events, admin status
 internal/screenlock   platform lock commands and already-locked probe
 internal/jpegstream   shared JPEG frame scanner for ffmpeg pipes
