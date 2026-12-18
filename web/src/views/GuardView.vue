@@ -18,6 +18,8 @@ const status = reactive({
   source: '',
   lock_after_seconds: 3,
   cooldown_seconds: 30,
+  present_multiplier: 2,
+  trusted_grace_seconds: 10,
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
@@ -48,6 +50,8 @@ const form = reactive({
   source: '',
   lock_after_seconds: 3,
   cooldown_seconds: 30,
+  present_multiplier: 2,
+  trusted_grace_seconds: 10,
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
@@ -153,6 +157,8 @@ function applyStatus(data) {
       source: data.source,
       lock_after_seconds: data.lock_after_seconds,
       cooldown_seconds: data.cooldown_seconds,
+      present_multiplier: data.present_multiplier ?? 2,
+      trusted_grace_seconds: data.trusted_grace_seconds ?? 10,
       trigger: data.trigger,
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: data.trusted_employee_ids || [],
@@ -232,6 +238,8 @@ async function saveConfiguration() {
       source: form.source.trim(),
       lock_after_seconds: Number(form.lock_after_seconds),
       cooldown_seconds: Number(form.cooldown_seconds),
+      present_multiplier: Number(form.present_multiplier),
+      trusted_grace_seconds: Number(form.trusted_grace_seconds),
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
@@ -562,6 +570,37 @@ onUnmounted(() => {
             @input="dirty = true"
           />
           <p class="muted">锁屏后的静默期，防止陌生人停留在镜头前时反复锁屏。</p>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="guard-present-multiplier">在场超时倍数</label>
+          <input
+            id="guard-present-multiplier"
+            v-model.number="form.present_multiplier"
+            type="number"
+            min="1"
+            max="10"
+            step="0.5"
+            @input="dirty = true"
+          />
+          <p class="muted">
+            画面里还有人（检测到人脸，或画面仍有动作）时，触发延迟乘以该倍数；画面完全没人时用基础延迟。
+            用于避免短暂扭头、低头导致误锁。
+          </p>
+        </div>
+        <div class="field">
+          <label for="guard-trusted-grace">授信宽限期（秒）</label>
+          <input
+            id="guard-trusted-grace"
+            v-model.number="form.trusted_grace_seconds"
+            type="number"
+            min="0"
+            max="120"
+            @input="dirty = true"
+          />
+          <p class="muted">最近一次看到授信人脸后，至少再保持不锁这么久；0 表示不使用宽限期。</p>
         </div>
       </div>
 
