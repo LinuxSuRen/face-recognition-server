@@ -198,11 +198,15 @@ stored in the database, so they survive restarts:
 | 信任名单 | `all` | `all` trusts every enrolled person; `allowlist` trusts only the selected employees (`guard_trust_mode` / `guard_trusted_employees` in the settings store) |
 | 授信人出现时点亮屏幕 | 关闭 | wake the display for a trusted face while the screen is locked (`guard_wake_on_trusted`); 唤醒延迟 2 s, 唤醒冷却 30 s. The session stays locked |
 
-Wake support depends on the desktop. On Linux/X11 the guard injects a harmless
-Shift key tap through XTest, i.e. it wakes the display exactly like a real
+Wake support depends on the desktop. On Linux/X11 the guard injects one
+synthetic key through XTest, i.e. it wakes the display exactly like a real
 user would — this matters on GNOME/mutter, where blanking is owned by the
 compositor and `xset dpms force on` alone has no visible effect (it is still
-attempted as a best-effort fallback). macOS uses `caffeinate -u -t 1`.
+attempted as a best-effort fallback). When the screen is confirmed locked the
+key is Return, so the lock screen shows the password/unlock prompt right away;
+when the lock state is unknown or the screen is not locked, it is a harmless
+Shift tap that cannot activate or submit anything in a focused application.
+macOS uses `caffeinate -u -t 1`.
 Wayland sessions (including Xwayland) and Windows have no standard way to
 wake a blanked locked screen, so the toggle stays disabled unless
 `FACE_RECOGNITION_WAKE_COMMAND` names a command that wakes the display (the
