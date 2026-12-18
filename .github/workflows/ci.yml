@@ -55,9 +55,7 @@ jobs:
       - name: Install a C compiler and onnxruntime
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
-          curl -fL --retry 4 -o ort.tgz \
-            "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
-          tar -xzf ort.tgz
+          make ort
       - name: Full CGO build
         env:
           CGO_ENABLED: '1'
@@ -67,7 +65,7 @@ jobs:
         env:
           CGO_ENABLED: '1'
           CC: clang
-          FACE_RECOGNITION_ORT_LIB: ${{ github.workspace }}/onnxruntime-linux-x64-${{ env.ONNXRUNTIME_VERSION }}/lib/libonnxruntime.so
+          FACE_RECOGNITION_ORT_LIB: ${{ github.workspace }}/onnxruntime-lib/libonnxruntime.so
         run: |
           ./scripts/download-models.sh models
           go test -tags integration ./internal/engine/... -count=1 -v
@@ -82,9 +80,7 @@ jobs:
       - name: Install ffmpeg, a C compiler, onnxruntime and mediamtx
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends clang ffmpeg
-          curl -fL --retry 4 -o ort.tgz \
-            "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
-          tar -xzf ort.tgz
+          make ort
           mkdir -p "$HOME/.local/bin"
           curl -fL --retry 4 -o mediamtx.tgz \
             "https://github.com/bluenviron/mediamtx/releases/download/v1.12.0/mediamtx_v1.12.0_linux_amd64.tar.gz"
@@ -95,7 +91,7 @@ jobs:
           CGO_ENABLED: '1'
           CC: clang
           FACE_RECOGNITION_MODELS: ${{ github.workspace }}/models
-          FACE_RECOGNITION_ORT_LIB: ${{ github.workspace }}/onnxruntime-linux-x64-${{ env.ONNXRUNTIME_VERSION }}/lib/libonnxruntime.so
+          FACE_RECOGNITION_ORT_LIB: ${{ github.workspace }}/onnxruntime-lib/libonnxruntime.so
           FRS_REPO_ROOT: ${{ github.workspace }}
         run: |
           ./scripts/download-models.sh models

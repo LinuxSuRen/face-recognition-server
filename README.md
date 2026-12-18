@@ -85,12 +85,25 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 ## Quick start
 
 ```bash
-# 1. build & run (CGO + onnxruntime shared library + ffmpeg for RTSP)
+# 0. fetch the onnxruntime shared library matching onnxruntime_go
+#    (pinned version, SHA-256 verified; unpacks into third_party/ and links
+#    ./onnxruntime-lib so no system install is needed)
+make ort
+
+# 1. build & run (CGO + onnxruntime + ffmpeg for RTSP)
 make build && ./bin/server
 
 # 2. open http://localhost:8080 — the first boot creates the admin account
 # and prints its one-time password (see Initial admin credential)
 ```
+
+`make ort` wraps `./scripts/download-onnxruntime.sh`: override the version
+with `ORT_VERSION`/`ONNXRUNTIME_VERSION`, verify a custom archive with
+`ONNXRUNTIME_SHA256`, or point at an existing library with
+`FACE_RECOGNITION_ORT_LIB`. Local builds then need no environment variable at
+all — the loader discovers `./onnxruntime-lib/`,
+`third_party/onnxruntime-*/lib/`, the directory next to the binary and the
+system library directories, and the error banner lists every path it tried.
 
 The first boot also downloads the two ONNX models (~39 MB total) into
 `FACE_RECOGNITION_MODELS` (`./models`), verified against pinned SHA-256
@@ -120,12 +133,13 @@ release in one go.
 
 > The onnxruntime shared library version must match the one expected by
 > [onnxruntime_go](https://github.com/yalue/onnxruntime_go) (1.31.0 at the
-> time of writing, i.e. C API version 31). `ffmpeg` must be on `PATH` for
-> RTSP features. Set `FACE_RECOGNITION_ORT_LIB` to the exact library file;
-> without it the loader looks for the platform name
-> (`libonnxruntime.dylib` on macOS, `libonnxruntime.so` on Linux,
-> `onnxruntime.dll` on Windows) in `./onnxruntime-lib/`, next to the binary
-> and the usual Homebrew/system library directories.
+> time of writing, i.e. C API version 31); `make ort` downloads exactly that
+> version. `ffmpeg` must be on `PATH` for RTSP features. Without
+> `FACE_RECOGNITION_ORT_LIB` the loader looks for the platform name
+> (`libonnxruntime.so` on Linux, `libonnxruntime.dylib` on macOS,
+> `onnxruntime.dll` on Windows) in `./onnxruntime-lib/`, next to the binary,
+> `third_party/onnxruntime-*/lib/` and the usual Homebrew/system library
+> directories, and reports every attempted path when it fails.
 >
 > macOS note: the official releases ship an arm64 dylib only. Apple Silicon
 > machines work once the path is set; **Intel Macs cannot run the engine** —
@@ -292,7 +306,7 @@ vault from then on.
 | `FACE_RECOGNITION_DB` | `data/faces.sqlite3` | SQLite database file |
 | `FACE_RECOGNITION_MODELS` | `models` | directory with the ONNX models |
 | `FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD` | `enabled` | download missing ONNX models on boot (`disabled` for air-gapped hosts) |
-| `FACE_RECOGNITION_ORT_LIB` | platform default | path to the onnxruntime shared library |
+| `FACE_RECOGNITION_ORT_LIB` | auto-discovered | path to the onnxruntime shared library; when unset `./onnxruntime-lib/`, `third_party/onnxruntime-*/lib/` and the system directories are searched (`make ort` provisions the former) |
 | `FACE_RECOGNITION_KNOWN_THRESHOLD` | `0.45` | cosine similarity for a known face |
 | `FACE_RECOGNITION_UNKNOWN_THRESHOLD` | `0.35` | below this a face is reported unknown |
 | `FACE_RECOGNITION_MAX_IMAGE_MB` | `10` | upload size limit in MB |
@@ -380,6 +394,7 @@ management; recognition endpoints report the engine as unavailable.
 make test-nocgo             # pure-Go unit tests, no C toolchain needed
 make vet
 make web-install web-build  # Vue 3 + Vite frontend
+make ort                    # pinned onnxruntime shared library (once)
 make build                  # full binary (CGO + onnxruntime)
 go test -tags integration ./internal/engine/...   # real-model tests
 go test -tags e2e ./internal/e2e/ -v              # boots the real binary:
