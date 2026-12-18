@@ -25,10 +25,17 @@ import (
 const (
 	DetectorFile   = "face_detection_yunet.onnx"
 	RecognizerFile = "face_recognition_sface.onnx"
+	// EyeStateFile classifies one eye crop as open or closed; the guard uses
+	// it to treat a resting (eyes closed) face as "not present".
+	EyeStateFile = "open_closed_eye.onnx"
 )
 
 // opencvZooBase points at the Apache-2.0 licensed opencv_zoo artifacts.
 const opencvZooBase = "https://github.com/opencv/opencv_zoo/raw/main/models"
+
+// eyeStateURL points at the Apache-2.0 licensed OpenVINO Open Model Zoo
+// artifact (open-closed-eye-0001).
+const eyeStateURL = "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx"
 
 // downloadAttempts bounds retries per artifact; GitHub raw occasionally drops
 // long transfers on flaky links.
@@ -64,6 +71,12 @@ func Default() []Artifact {
 			URL:    opencvZooBase + "/face_recognition_sface/face_recognition_sface_2021dec.onnx",
 			SHA256: recognizerSHA256,
 			Size:   recognizerSize,
+		},
+		{
+			File:   EyeStateFile,
+			URL:    eyeStateURL,
+			SHA256: eyeStateSHA256,
+			Size:   eyeStateSize,
 		},
 	}
 }

@@ -20,6 +20,12 @@ type FaceAnalyzer struct {
 	thresholds recognizer.Thresholds
 }
 
+// eyesOpenSupported reports whether the engine can classify eye state.
+func (a *FaceAnalyzer) eyesOpenSupported() bool {
+	provider, ok := a.engine.(engine.EyeStateProvider)
+	return ok && provider.EyesOpenSupported()
+}
+
 // NewFaceAnalyzer builds the production analyzer from the live engine and
 // the face registry.
 func NewFaceAnalyzer(eng engine.Engine, st *store.Store, thresholds recognizer.Thresholds) Analyzer {
@@ -48,6 +54,10 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	// only the configured trust set may be recognised as "known": with an
 	// allowlist everybody else is a stranger for the guard
 	policy := LoadTrustPolicy(ctx, a.store)
+	// eyesRequired is only meaningful when the engine actually loaded the eye
+	// classifier; otherwise the setting is ignored (Check prevents enabling
+	// it, and a service started without the model must not lock everybody).
+	eyesRequired := LoadSettings(ctx, a.store).RequireEyesOpen && a.eyesOpenSupported()
 	version := a.engine.ModelVersion()
 	index := make([]recognizer.Template, 0, len(templates))
 	for _, template := range templates {
@@ -76,10 +86,19 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		}
 		result := recognizer.Match(face.Embedding, index, a.thresholds)
 		if result.Status == "known" && result.Similarity >= a.thresholds.Known {
-			info.Status = "known"
-			info.Name = result.Name
-			info.Similarity = result.Similarity
-			verdict.Known++
+			if eyesRequired && (face.EyesOpen == nil || !*face.EyesOpen) {
+				// resting with closed eyes (or an unreadable eye state) is
+				// not a present user: it arms the lock like an unknown face
+				info.Status = "eyes_closed"
+				info.Name = result.Name
+				info.Similarity = result.Similarity
+				verdict.Unknown++
+			} else {
+				info.Status = "known"
+				info.Name = result.Name
+				info.Similarity = result.Similarity
+				verdict.Known++
+			}
 		} else {
 			info.Status = "unknown"
 			info.Similarity = result.Similarity

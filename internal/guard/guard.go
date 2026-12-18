@@ -72,6 +72,9 @@ const (
 	SettingTrustMode = "guard_trust_mode"
 	// SettingTrustedEmployees stores the allowlist employee ids.
 	SettingTrustedEmployees = "guard_trusted_employees"
+	// SettingRequireEyesOpen treats a trusted face with closed eyes as "not
+	// present": resting with eyes closed arms the lock like an empty frame.
+	SettingRequireEyesOpen = "guard_require_eyes_open"
 	// SettingWakeOnTrusted turns the display on when a trusted face shows up
 	// in front of the locked screen (the session stays locked).
 	SettingWakeOnTrusted = "guard_wake_on_trusted"
@@ -101,6 +104,9 @@ type Settings struct {
 	WakeDelaySeconds int `json:"wake_delay_seconds"`
 	// WakeCooldownSeconds is the minimum gap between two wake requests.
 	WakeCooldownSeconds int `json:"wake_cooldown_seconds"`
+	// RequireEyesOpen counts a trusted face with closed eyes as not present.
+	// Only available when the engine loaded the eye-state classifier.
+	RequireEyesOpen bool `json:"require_eyes_open"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -261,9 +267,12 @@ type Options struct {
 	Locker   screenlock.Locker
 	// Waker lights the display back up when WakeOnTrusted is enabled; nil
 	// means the platform cannot wake the screen.
-	Waker         screenlock.Waker
-	RecordEvent   EventRecorder
-	AnalysisEvery time.Duration
+	Waker screenlock.Waker
+	// EyesOpenSupported reports whether the engine can classify eye state;
+	// RequireEyesOpen is rejected when it cannot.
+	EyesOpenSupported bool
+	RecordEvent       EventRecorder
+	AnalysisEvery     time.Duration
 	// NewSource overrides the source factory (tests).
 	NewSource SourceFactory
 	// Now overrides the clock (tests).
@@ -276,6 +285,7 @@ type Manager struct {
 	analyzer      Analyzer
 	locker        screenlock.Locker
 	waker         screenlock.Waker
+	eyesSupported bool
 	recordEvent   EventRecorder
 	sourceFactory SourceFactory
 	analysisEvery time.Duration
@@ -293,6 +303,7 @@ func New(opts Options) *Manager {
 		analyzer:      opts.Analyzer,
 		locker:        opts.Locker,
 		waker:         opts.Waker,
+		eyesSupported: opts.EyesOpenSupported,
 		recordEvent:   opts.RecordEvent,
 		sourceFactory: opts.NewSource,
 		analysisEvery: opts.AnalysisEvery,
@@ -333,6 +344,9 @@ func (m *Manager) Check(settings Settings) error {
 	}
 	if settings.WakeOnTrusted && m.waker == nil {
 		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
+	}
+	if settings.RequireEyesOpen && !m.eyesSupported {
+		return errors.New("识别引擎未加载眼睛状态模型（open_closed_eye.onnx），无法启用闭眼判定")
 	}
 	return settings.Normalized().Validate()
 }
@@ -496,24 +510,25 @@ func (m *Manager) LatestFrame() ([]byte, bool) {
 // Status is the UI projection of the guard state.
 type Status struct {
 	Settings
-	Running         bool       `json:"running"`
-	Ready           bool       `json:"ready"`
-	Locker          string     `json:"locker"`
-	Waker           string     `json:"waker,omitempty"`
-	Detail          string     `json:"detail"`
-	Faces           []FaceInfo `json:"faces"`
-	KnownFaces      int        `json:"known_faces"`
-	UnknownFaces    int        `json:"unknown_faces"`
-	UnusableFaces   int        `json:"unusable_faces"`
-	Triggering      bool       `json:"triggering"`
-	TriggeringSince string     `json:"triggering_since,omitempty"`
-	LastFrameAt     string     `json:"last_frame_at,omitempty"`
-	LastAnalysisAt  string     `json:"last_analysis_at,omitempty"`
-	LastLockAt      string     `json:"last_lock_at,omitempty"`
-	LastLockReason  string     `json:"last_lock_reason,omitempty"`
-	LastWakeAt      string     `json:"last_wake_at,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
-	HasFrame        bool       `json:"has_frame"`
+	Running           bool       `json:"running"`
+	Ready             bool       `json:"ready"`
+	Locker            string     `json:"locker"`
+	Waker             string     `json:"waker,omitempty"`
+	EyesOpenSupported bool       `json:"eyes_open_supported"`
+	Detail            string     `json:"detail"`
+	Faces             []FaceInfo `json:"faces"`
+	KnownFaces        int        `json:"known_faces"`
+	UnknownFaces      int        `json:"unknown_faces"`
+	UnusableFaces     int        `json:"unusable_faces"`
+	Triggering        bool       `json:"triggering"`
+	TriggeringSince   string     `json:"triggering_since,omitempty"`
+	LastFrameAt       string     `json:"last_frame_at,omitempty"`
+	LastAnalysisAt    string     `json:"last_analysis_at,omitempty"`
+	LastLockAt        string     `json:"last_lock_at,omitempty"`
+	LastLockReason    string     `json:"last_lock_reason,omitempty"`
+	LastWakeAt        string     `json:"last_wake_at,omitempty"`
+	LastError         string     `json:"last_error,omitempty"`
+	HasFrame          bool       `json:"has_frame"`
 }
 
 // Status returns a consistent snapshot.
@@ -530,6 +545,7 @@ func (m *Manager) Status() Status {
 	if m.waker != nil {
 		status.Waker = m.waker.Describe()
 	}
+	status.EyesOpenSupported = m.eyesSupported
 	if instance == nil {
 		if settings.Enabled {
 			status.Detail = "已启用但未在运行：请重新保存设置以重启守护，或查看服务日志"
@@ -571,6 +587,7 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 	settings.CooldownSeconds = int(st.GetSettingFloat(ctx, SettingCooldown,
 		float64(settings.CooldownSeconds)))
 	settings.Trigger = st.GetSettingString(ctx, SettingTrigger, settings.Trigger)
+	settings.RequireEyesOpen = st.GetSettingBool(ctx, SettingRequireEyesOpen, settings.RequireEyesOpen)
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
@@ -590,15 +607,16 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
-		SettingEnabled:       settings.Enabled,
-		SettingSource:        settings.Source,
-		SettingLockAfter:     float64(settings.LockAfterSeconds),
-		SettingCooldown:      float64(settings.CooldownSeconds),
-		SettingTrigger:       settings.Trigger,
-		SettingTrustMode:     settings.TrustMode,
-		SettingWakeOnTrusted: settings.WakeOnTrusted,
-		SettingWakeDelay:     float64(settings.WakeDelaySeconds),
-		SettingWakeCooldown:  float64(settings.WakeCooldownSeconds),
+		SettingEnabled:         settings.Enabled,
+		SettingSource:          settings.Source,
+		SettingLockAfter:       float64(settings.LockAfterSeconds),
+		SettingCooldown:        float64(settings.CooldownSeconds),
+		SettingTrigger:         settings.Trigger,
+		SettingTrustMode:       settings.TrustMode,
+		SettingRequireEyesOpen: settings.RequireEyesOpen,
+		SettingWakeOnTrusted:   settings.WakeOnTrusted,
+		SettingWakeDelay:       float64(settings.WakeDelaySeconds),
+		SettingWakeCooldown:    float64(settings.WakeCooldownSeconds),
 		// JSON round-trips through []any, so store the ids as a plain list
 		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})

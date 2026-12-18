@@ -19,6 +19,9 @@ type Options struct {
 	DetectorPath string
 	// RecognizerPath points to the SFace ONNX file.
 	RecognizerPath string
+	// EyeStatePath points to an optional open/closed eye classifier; when
+	// empty or missing the engine simply reports no eye state.
+	EyeStatePath string
 	// DetectorThreshold is the YuNet confidence gate (default 0.8).
 	DetectorThreshold float64
 	// NMSThreshold suppresses overlapping detections (default 0.3).
@@ -86,6 +89,17 @@ type ExtractedFace struct {
 	Face      Face
 	Quality   Quality
 	Embedding []float32
+	// EyesOpen is nil unless the engine loaded an eye-state classifier; it
+	// reports whether both eyes are open (a resting, eyes-closed face is not
+	// a present user).
+	EyesOpen *bool
+	// EyeOpenProbability is the smaller per-eye open probability in [0,1].
+	EyeOpenProbability float64
+}
+
+// EyeStateProvider is implemented by engines that can classify eye state.
+type EyeStateProvider interface {
+	EyesOpenSupported() bool
 }
 
 // Quality mirrors the enrollment gates of the reference pipeline.

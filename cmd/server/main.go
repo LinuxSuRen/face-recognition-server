@@ -68,6 +68,7 @@ func main() {
 	faceEngine, err := engine.New(engine.Options{
 		DetectorPath:   filepath.Join(cfg.ModelsDir, models.DetectorFile),
 		RecognizerPath: filepath.Join(cfg.ModelsDir, models.RecognizerFile),
+		EyeStatePath:   filepath.Join(cfg.ModelsDir, models.EyeStateFile),
 	})
 	engineReason := ""
 	if err != nil {
@@ -164,6 +165,10 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 	if err != nil {
 		logger.Warn("[server] display wake mechanism unavailable", "reason", err.Error())
 	}
+	eyesOpenSupported := false
+	if provider, ok := faceEngine.(engine.EyeStateProvider); ok {
+		eyesOpenSupported = provider.EyesOpenSupported()
+	}
 	return guard.New(guard.Options{
 		Logger:   logger,
 		Settings: guard.LoadSettings(context.Background(), faces),
@@ -171,8 +176,9 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 			Known:   cfg.KnownThreshold,
 			Unknown: cfg.UnknownThreshold,
 		}),
-		Locker: locker,
-		Waker:  waker,
+		Locker:            locker,
+		Waker:             waker,
+		EyesOpenSupported: eyesOpenSupported,
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, recordErr := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind:           event.Kind,
