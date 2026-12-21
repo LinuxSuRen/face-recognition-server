@@ -180,9 +180,15 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 	if provider, ok := faceEngine.(engine.EyeStateProvider); ok {
 		eyesOpenSupported = provider.EyesOpenSupported()
 	}
+	settings := guard.LoadSettings(context.Background(), faces)
+	// repair a stuck UVC color pipeline at service start, not only when a
+	// stream starts: a frozen white balance turns every camera frame green
+	if guard.RefreshCameraColor(settings.Source) {
+		logger.Info("[server] refreshed camera color controls", "source", settings.Source)
+	}
 	return guard.New(guard.Options{
 		Logger:   logger,
-		Settings: guard.LoadSettings(context.Background(), faces),
+		Settings: settings,
 		Analyzer: guard.NewFaceAnalyzer(faceEngine, faces, recognizer.Thresholds{
 			Known:   cfg.KnownThreshold,
 			Unknown: cfg.UnknownThreshold,

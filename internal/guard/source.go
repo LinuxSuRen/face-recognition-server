@@ -72,6 +72,9 @@ func newDeviceSourceFactory(device string) (SourceFactory, error) {
 		return nil, errors.New("未找到 ffmpeg，无法采集摄像头画面；Ubuntu 可执行 sudo apt install ffmpeg")
 	}
 	return func(ctx context.Context) (FrameSource, error) {
+		// refresh the UVC color pipeline: a frozen white balance leaves the
+		// camera delivering all-green frames in every pixel format
+		_ = normalizeCameraColor(device)
 		return startCommandSource(ctx, deviceArgs(device))
 	}, nil
 }
