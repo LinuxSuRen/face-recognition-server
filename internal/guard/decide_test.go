@@ -179,3 +179,60 @@ func TestTriggeredModes(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerExtendsAbsenceDelayWhileSomebodyIsPresent(t *testing.T) {
+	base := time.Now()
+	present := Verdict{Unknown: 1, Present: true}
+	opts := dwellOptions{PresentMultiplier: 2}
+	tr := &tracker{}
+	if d := tr.observeWithDwell(present, base, 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("the streak just started")
+	}
+	if d := tr.observeWithDwell(present, base.Add(4*time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("a stranger still in view must use the extended delay")
+	}
+	if d := tr.observeWithDwell(present, base.Add(6*time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); !d.Lock {
+		t.Fatalf("the extended delay must eventually lock")
+	}
+
+	empty := Verdict{}
+	emptyTracker := &tracker{}
+	emptyTracker.observeWithDwell(empty, base, 3*time.Second, time.Minute, TriggerNoKnownFace, opts)
+	if d := emptyTracker.observeWithDwell(empty, base.Add(2*time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("an empty frame must use the base delay")
+	}
+	if d := emptyTracker.observeWithDwell(empty, base.Add(3*time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); !d.Lock {
+		t.Fatalf("an empty frame must lock after the base delay")
+	}
+}
+
+func TestTrackerTrustedGracePreventsBriefHeadTurns(t *testing.T) {
+	base := time.Now()
+	opts := dwellOptions{PresentMultiplier: 2, TrustedGrace: 10 * time.Second}
+	tr := &tracker{}
+	// the owner is recognised, then turns the head: the frame is empty
+	if d := tr.observeWithDwell(Verdict{Known: 1, Present: true}, base, 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("a known face must not arm the lock")
+	}
+	empty := Verdict{}
+	if d := tr.observeWithDwell(empty, base.Add(time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("the head turn just started")
+	}
+	if d := tr.observeWithDwell(empty, base.Add(9500*time.Millisecond), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); d.Lock {
+		t.Fatalf("the trusted grace must keep the screen unlocked")
+	}
+	if d := tr.observeWithDwell(empty, base.Add(11*time.Second), 3*time.Second, time.Minute, TriggerNoKnownFace, opts); !d.Lock {
+		t.Fatalf("the screen must lock after the grace expired")
+	}
+}
+
+func TestTrackerStrangerTriggerKeepsTheBaseDelay(t *testing.T) {
+	base := time.Now()
+	opts := dwellOptions{PresentMultiplier: 5, TrustedGrace: 10 * time.Second}
+	stranger := Verdict{Unknown: 1, Present: true}
+	tr := &tracker{}
+	tr.observeWithDwell(stranger, base, 3*time.Second, time.Minute, TriggerUnknownFace, opts)
+	if d := tr.observeWithDwell(stranger, base.Add(3*time.Second), 3*time.Second, time.Minute, TriggerUnknownFace, opts); !d.Lock {
+		t.Fatalf("the explicit stranger trigger must not use the presence extension")
+	}
+}

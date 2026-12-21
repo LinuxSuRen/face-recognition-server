@@ -12,6 +12,12 @@ type Verdict struct {
 	Unknown int `json:"unknown"`
 	// Unusable counts detected faces whose quality was too poor to compare.
 	Unusable int `json:"unusable"`
+	// Present reports whether somebody is still in front of the camera: a
+	// face was detected, or motion was seen within the presence linger
+	// window. It distinguishes an empty room from a person looking away.
+	Present bool `json:"present"`
+	// Motion is the frame-difference score behind Present (diagnostics).
+	Motion float64 `json:"motion,omitempty"`
 }
 
 // FaceInfo is the display projection of one analyzed face.
@@ -49,6 +55,19 @@ type tracker struct {
 	streakSince time.Time
 	// cooldownUntil suppresses repeated locks while the trigger persists.
 	cooldownUntil time.Time
+	// lastTrusted is when a trusted face was last seen; the absence triggers
+	// grant a grace period after it so turning the head does not lock.
+	lastTrusted time.Time
+}
+
+// dwellOptions tunes how long an absence trigger must persist.
+type dwellOptions struct {
+	// PresentMultiplier extends the base delay while somebody is still in
+	// front of the camera (a face was seen or the scene is moving).
+	PresentMultiplier float64
+	// TrustedGrace keeps the screen unlocked for this long after the last
+	// trusted face, regardless of the base delay.
+	TrustedGrace time.Duration
 }
 
 // decision is the outcome of one verdict.
@@ -90,6 +109,16 @@ func triggered(trigger string, v Verdict) bool {
 //   - after a lock the cooldown blocks further locks, so the condition staying
 //     true cannot spam the lock screen
 func (t *tracker) observe(v Verdict, now time.Time, lockAfter, cooldown time.Duration, trigger string) decision {
+	return t.observeWithDwell(v, now, lockAfter, cooldown, trigger, dwellOptions{})
+}
+
+// observeWithDwell is observe with the presence-aware dwell policy. It is
+// used by the manager; the plain observe keeps the historical behaviour for
+// the trigger modes that do not depend on presence.
+func (t *tracker) observeWithDwell(v Verdict, now time.Time, lockAfter, cooldown time.Duration, trigger string, opts dwellOptions) decision {
+	if v.Known > 0 {
+		t.lastTrusted = now
+	}
 	if !triggered(trigger, v) {
 		t.streakSince = time.Time{}
 		return decision{}
@@ -97,7 +126,25 @@ func (t *tracker) observe(v Verdict, now time.Time, lockAfter, cooldown time.Dur
 	if t.streakSince.IsZero() {
 		t.streakSince = now
 	}
-	if now.Sub(t.streakSince) < lockAfter {
+	required := lockAfter
+	if trigger != TriggerUnknownFace {
+		// absence triggers: an empty room may lock after the base delay, but
+		// a person who is still there (face seen or scene moving) gets the
+		// extended delay, and a recently trusted face gets an absolute grace
+		present := v.Present
+		if opts.TrustedGrace > 0 && !t.lastTrusted.IsZero() && now.Sub(t.lastTrusted) < opts.TrustedGrace {
+			present = true
+		}
+		if present && opts.PresentMultiplier > 1 {
+			required = time.Duration(float64(lockAfter) * opts.PresentMultiplier)
+		}
+	}
+	if now.Sub(t.streakSince) < required {
+		return decision{Armed: true}
+	}
+	if opts.TrustedGrace > 0 && !t.lastTrusted.IsZero() && now.Sub(t.lastTrusted) < opts.TrustedGrace {
+		// the head turn is still within the grace period after the trusted
+		// face: keep waiting even if the extended delay already elapsed
 		return decision{Armed: true}
 	}
 	if now.Before(t.cooldownUntil) {
