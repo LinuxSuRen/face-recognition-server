@@ -278,6 +278,23 @@ stored in the database, so they survive restarts:
 | 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
 | 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
 
+### Green or tinted video
+
+Some cheap UVC cameras (the HIK 720P among them) freeze their white balance /
+chroma state and then stream all-green frames in every V4L2 pixel format —
+MJPEG and YUYV, 640×480 and 1280×720 alike — so the picture is green in every
+application, browser camera included. The guard refreshes the camera color
+controls (neutral saturation/hue, automatic white balance, default color
+temperature) every time it opens the device, which brings such a camera back.
+
+If the picture is still green, repair the camera manually (needs
+`v4l-utils`) or unplug and replug it:
+
+```bash
+v4l2-ctl -d /dev/video0 \
+  --set-ctrl=white_balance_temperature_auto=1,saturation=128,hue=128
+```
+
 Wake support depends on the desktop. On Linux/X11 the guard injects one
 synthetic key through XTest, i.e. it wakes the display exactly like a real
 user would — this matters on GNOME/mutter, where blanking is owned by the
