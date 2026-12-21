@@ -43,23 +43,32 @@ type v4l2Control struct {
 // every pixel format; rewriting the color controls and re-enabling automatic
 // white balance brings them back. Errors are deliberately ignored: a camera
 // without these controls must still stream.
-func normalizeCameraColor(device string) {
+func normalizeCameraColor(device string) bool {
 	fd, err := syscall.Open(device, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return
+		return false
 	}
 	defer syscall.Close(fd)
 
+	refreshed := false
 	// cycle saturation and hue and settle them on neutral 128: the SET_CUR
 	// requests make the camera firmware re-run its color pipeline
 	for _, id := range []uint32{v4l2CIDSaturation, v4l2CIDHue} {
-		setControl(uintptr(fd), id, 127)
-		setControl(uintptr(fd), id, 128)
+		first := setControl(uintptr(fd), id, 127)
+		second := setControl(uintptr(fd), id, 128)
+		if first || second {
+			refreshed = true
+		}
 	}
-	setControl(uintptr(fd), v4l2CIDAutoWhiteBalance, 1)
+	if setControl(uintptr(fd), v4l2CIDAutoWhiteBalance, 1) {
+		refreshed = true
+	}
 	if fallback, ok := queryDefault(uintptr(fd), v4l2CIDWhiteBalanceTemperature); ok {
-		setControl(uintptr(fd), v4l2CIDWhiteBalanceTemperature, fallback)
+		if setControl(uintptr(fd), v4l2CIDWhiteBalanceTemperature, fallback) {
+			refreshed = true
+		}
 	}
+	return refreshed
 }
 
 func v4l2Ioctl(fd uintptr, request uintptr, value unsafe.Pointer) error {
@@ -78,9 +87,9 @@ func getControl(fd uintptr, id uint32) (int32, bool) {
 	return control.Value, true
 }
 
-func setControl(fd uintptr, id uint32, value int32) {
+func setControl(fd uintptr, id uint32, value int32) bool {
 	control := v4l2Control{ID: id, Value: value}
-	_ = v4l2Ioctl(fd, vidiocSctrl, unsafe.Pointer(&control))
+	return v4l2Ioctl(fd, vidiocSctrl, unsafe.Pointer(&control)) == nil
 }
 
 func queryDefault(fd uintptr, id uint32) (int32, bool) {

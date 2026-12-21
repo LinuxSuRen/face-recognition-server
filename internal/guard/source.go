@@ -74,7 +74,7 @@ func newDeviceSourceFactory(device string) (SourceFactory, error) {
 	return func(ctx context.Context) (FrameSource, error) {
 		// refresh the UVC color pipeline: a frozen white balance leaves the
 		// camera delivering all-green frames in every pixel format
-		normalizeCameraColor(device)
+		_ = normalizeCameraColor(device)
 		return startCommandSource(ctx, deviceArgs(device))
 	}, nil
 }

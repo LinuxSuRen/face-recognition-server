@@ -283,9 +283,10 @@ stored in the database, so they survive restarts:
 Some cheap UVC cameras (the HIK 720P among them) freeze their white balance /
 chroma state and then stream all-green frames in every V4L2 pixel format —
 MJPEG and YUYV, 640×480 and 1280×720 alike — so the picture is green in every
-application, browser camera included. The guard refreshes the camera color
+application, browser camera included. The server refreshes the camera color
 controls (neutral saturation/hue, automatic white balance, default color
-temperature) every time it opens the device, which brings such a camera back.
+temperature) **at service start and every time the guard opens the device**,
+which brings such a camera back.
 
 If the picture is still green, repair the camera manually (needs
 `v4l-utils`) or unplug and replug it:
