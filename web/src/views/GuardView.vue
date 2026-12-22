@@ -20,6 +20,14 @@ const status = reactive({
   cooldown_seconds: 30,
   present_multiplier: 2,
   trusted_grace_seconds: 10,
+  activity_seconds: 120,
+  identity_hold_seconds: 300,
+  person_detection: true,
+  appearance_threshold: 0.6,
+  activity_seconds: 120,
+  identity_hold_seconds: 300,
+  person_detection: true,
+  appearance_threshold: 0.6,
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
@@ -159,6 +167,10 @@ function applyStatus(data) {
       cooldown_seconds: data.cooldown_seconds,
       present_multiplier: data.present_multiplier ?? 2,
       trusted_grace_seconds: data.trusted_grace_seconds ?? 10,
+      activity_seconds: data.activity_seconds ?? 120,
+      identity_hold_seconds: data.identity_hold_seconds ?? 300,
+      person_detection: data.person_detection ?? true,
+      appearance_threshold: data.appearance_threshold ?? 0.6,
       trigger: data.trigger,
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: data.trusted_employee_ids || [],
@@ -240,6 +252,10 @@ async function saveConfiguration() {
       cooldown_seconds: Number(form.cooldown_seconds),
       present_multiplier: Number(form.present_multiplier),
       trusted_grace_seconds: Number(form.trusted_grace_seconds),
+      activity_seconds: Number(form.activity_seconds),
+      identity_hold_seconds: Number(form.identity_hold_seconds),
+      person_detection: Boolean(form.person_detection),
+      appearance_threshold: Number(form.appearance_threshold),
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
@@ -601,6 +617,70 @@ onUnmounted(() => {
             @input="dirty = true"
           />
           <p class="muted">最近一次看到授信人脸后，至少再保持不锁这么久；0 表示不使用宽限期。</p>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <strong>对人的管控（人脸只是其中一种信号）</strong>
+          <p class="muted">
+            低头、转头或拿东西时人脸会离开画面，但不等于人离开。这里把「键鼠活动」「人体检测 + 外观一致」
+            作为补充信号：正在操作键盘鼠标、或人脸短暂丢失但身体仍在且外观匹配，都不锁屏；换了一个人才会立即按未授权处理。
+          </p>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="guard-activity">活动门控（秒）</label>
+          <input
+            id="guard-activity"
+            v-model.number="form.activity_seconds"
+            type="number"
+            min="0"
+            max="3600"
+            @input="dirty = true"
+          />
+          <p class="muted">键鼠空闲低于这个时长即视为「受信人在场」，永不因低头锁屏；0 表示关闭该门控。</p>
+        </div>
+        <div class="field">
+          <label for="guard-identity-hold">身份保持期（秒）</label>
+          <input
+            id="guard-identity-hold"
+            v-model.number="form.identity_hold_seconds"
+            type="number"
+            min="0"
+            max="3600"
+            @input="dirty = true"
+          />
+          <p class="muted">受信人脸消失后，只要身体仍在且外观一致，继续保持受信这么久；0 表示关闭。</p>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="guard-person-detection">人体检测</label>
+          <label class="switch">
+            <input
+              id="guard-person-detection"
+              v-model="form.person_detection"
+              type="checkbox"
+              @change="dirty = true"
+            />
+            <span class="slider"></span>
+          </label>
+          <p class="muted">用 YOLOX 检测整人，让人脸丢失时仍能跟踪「是不是刚才那个人」。</p>
+        </div>
+        <div class="field">
+          <label for="guard-appearance">外观相似度阈值</label>
+          <input
+            id="guard-appearance"
+            v-model.number="form.appearance_threshold"
+            type="number"
+            min="0"
+            max="1"
+            step="0.05"
+            @input="dirty = true"
+          />
+          <p class="muted">身体外观（衣服颜色）一致到该相似度才算同一个人；越高越严格。</p>
         </div>
       </div>
 
