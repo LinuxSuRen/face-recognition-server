@@ -22,6 +22,9 @@ type Options struct {
 	// EyeStatePath points to an optional open/closed eye classifier; when
 	// empty or missing the engine simply reports no eye state.
 	EyeStatePath string
+	// PersonDetectorPath points to an optional whole-body person detector
+	// (YOLOX); when empty or missing the engine reports no person boxes.
+	PersonDetectorPath string
 	// DetectorThreshold is the YuNet confidence gate (default 0.8).
 	DetectorThreshold float64
 	// NMSThreshold suppresses overlapping detections (default 0.3).
@@ -100,6 +103,22 @@ type ExtractedFace struct {
 // EyeStateProvider is implemented by engines that can classify eye state.
 type EyeStateProvider interface {
 	EyesOpenSupported() bool
+}
+
+// PersonBox is one whole-body detection, in original image coordinates.
+type PersonBox struct {
+	// BBoxXYXY is the box as left, top, right, bottom.
+	BBoxXYXY [4]float32
+	// Score is the detector confidence.
+	Score float32
+}
+
+// PersonDetectorProvider is implemented by engines that can detect a whole
+// person, used to keep the guard attached to the owner even when the face
+// leaves the frame (head down, turned away).
+type PersonDetectorProvider interface {
+	PersonDetectionSupported() bool
+	DetectPersons(img *Image) ([]PersonBox, error)
 }
 
 // Quality mirrors the enrollment gates of the reference pipeline.

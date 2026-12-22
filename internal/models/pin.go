@@ -18,4 +18,9 @@ const (
 	// trained on the MRL Eye Dataset). Outputs are softmax [closed, open].
 	eyeStateSHA256 = "4daa100034482525a26c9afb9297c16580a531189e66e3d2b2ac7d32becfd593"
 	eyeStateSize   = 46164
+
+	// personDetectorSHA256 / personDetectorSize describe the Apache-2.0
+	// licensed opencv_zoo YOLOX (object_detection_yolox_2022nov.onnx).
+	personDetectorSHA256 = "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
+	personDetectorSize   = 35858002
 )

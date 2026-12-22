@@ -1,6 +1,10 @@
 package guard
 
-import "time"
+import (
+	"time"
+
+	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+)
 
 // Verdict is the analysis of one camera frame.
 type Verdict struct {
@@ -18,6 +22,15 @@ type Verdict struct {
 	Present bool `json:"present"`
 	// Motion is the frame-difference score behind Present (diagnostics).
 	Motion float64 `json:"motion,omitempty"`
+	// Persons lists whole-body detections when a person detector is loaded.
+	Persons []engine.PersonBox `json:"persons,omitempty"`
+	// TrustedPresent is the fused "a trusted person is here" signal: a
+	// recognised face, the identity-hold window with a matching appearance,
+	// or active keyboard/mouse use.
+	TrustedPresent bool `json:"trusted_present"`
+	// UserActive reports recent keyboard/mouse activity (false on platforms
+	// without an idle probe, which never counts as active).
+	UserActive bool `json:"user_active"`
 }
 
 // FaceInfo is the display projection of one analyzed face.
@@ -92,7 +105,11 @@ func triggered(trigger string, v Verdict) bool {
 	case TriggerNoFace:
 		return len(v.Faces) == 0
 	case TriggerNoKnownFace:
-		return v.Known == 0
+		// "no trusted person in view": a recognised face keeps the guard off,
+		// and so does the fused trusted-presence signal (active keyboard/mouse
+		// or an identity hold with a matching appearance while the face is
+		// briefly out of view — e.g. the owner looked down).
+		return v.Known == 0 && !v.TrustedPresent
 	default: // TriggerUnknownFace
 		return v.Known == 0 && v.Unknown > 0
 	}

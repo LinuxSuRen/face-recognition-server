@@ -28,6 +28,9 @@ const (
 	// EyeStateFile classifies one eye crop as open or closed; the guard uses
 	// it to treat a resting (eyes closed) face as "not present".
 	EyeStateFile = "open_closed_eye.onnx"
+	// PersonDetectorFile detects whole bodies so the guard keeps the identity
+	// attached to a person whose face is out of view (head down, turned away).
+	PersonDetectorFile = "object_detection_yolox_2022nov.onnx"
 )
 
 // opencvZooBase points at the Apache-2.0 licensed opencv_zoo artifacts.
@@ -36,6 +39,10 @@ const opencvZooBase = "https://github.com/opencv/opencv_zoo/raw/main/models"
 // eyeStateURL points at the Apache-2.0 licensed OpenVINO Open Model Zoo
 // artifact (open-closed-eye-0001).
 const eyeStateURL = "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx"
+
+// personDetectorURL points at the Apache-2.0 licensed opencv_zoo YOLOX export
+// (COCO 80 classes; class 0 is "person").
+const personDetectorURL = "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx"
 
 // downloadAttempts bounds retries per artifact; GitHub raw occasionally drops
 // long transfers on flaky links.
@@ -77,6 +84,12 @@ func Default() []Artifact {
 			URL:    eyeStateURL,
 			SHA256: eyeStateSHA256,
 			Size:   eyeStateSize,
+		},
+		{
+			File:   PersonDetectorFile,
+			URL:    personDetectorURL,
+			SHA256: personDetectorSHA256,
+			Size:   personDetectorSize,
 		},
 	}
 }

@@ -134,3 +134,51 @@ func TestIntegrationEngineRecognizesRealFace(t *testing.T) {
 		t.Fatalf("identical photo must self-match, got %+v", similarity)
 	}
 }
+
+// TestIntegrationPersonDetection verifies the optional whole-body detector on
+// the classic sample photo (a person from the waist up).
+func TestIntegrationPersonDetection(t *testing.T) {
+	modelsDir := os.Getenv("FACE_RECOGNITION_MODELS")
+	if modelsDir == "" {
+		modelsDir = "models"
+	}
+	detector := filepath.Join(modelsDir, "face_detection_yunet.onnx")
+	recognizerModel := filepath.Join(modelsDir, "face_recognition_sface.onnx")
+	personModel := filepath.Join(modelsDir, "object_detection_yolox_2022nov.onnx")
+	for _, path := range []string{detector, recognizerModel, personModel} {
+		if _, err := os.Stat(path); err != nil {
+			t.Skipf("model missing, run scripts/download-models: %v", err)
+		}
+	}
+	photo, err := fetchSamplePhoto(t)
+	if err != nil {
+		t.Skipf("sample photo unavailable (offline?): %v", err)
+	}
+	img, err := engine.DecodeImage(photo)
+	if err != nil {
+		t.Fatalf("decoding sample photo: %v", err)
+	}
+	faceEngine, err := engine.New(engine.Options{
+		DetectorPath:       detector,
+		RecognizerPath:     recognizerModel,
+		PersonDetectorPath: personModel,
+	})
+	if err != nil {
+		t.Fatalf("building engine: %v", err)
+	}
+	defer faceEngine.Close()
+	provider, ok := faceEngine.(engine.PersonDetectorProvider)
+	if !ok || !provider.PersonDetectionSupported() {
+		t.Fatalf("engine must report person detection when the model is loaded")
+	}
+	persons, err := provider.DetectPersons(img)
+	if err != nil {
+		t.Fatalf("detect persons: %v", err)
+	}
+	if len(persons) == 0 {
+		t.Fatalf("the sample photo must contain one person")
+	}
+	if persons[0].BBoxXYXY[2]-persons[0].BBoxXYXY[0] < 100 {
+		t.Fatalf("person box too small: %+v", persons[0])
+	}
+}

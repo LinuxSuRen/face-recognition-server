@@ -77,9 +77,10 @@ func main() {
 	}
 
 	faceEngine, err := engine.New(engine.Options{
-		DetectorPath:   filepath.Join(cfg.ModelsDir, models.DetectorFile),
-		RecognizerPath: filepath.Join(cfg.ModelsDir, models.RecognizerFile),
-		EyeStatePath:   filepath.Join(cfg.ModelsDir, models.EyeStateFile),
+		DetectorPath:       filepath.Join(cfg.ModelsDir, models.DetectorFile),
+		RecognizerPath:     filepath.Join(cfg.ModelsDir, models.RecognizerFile),
+		EyeStatePath:       filepath.Join(cfg.ModelsDir, models.EyeStateFile),
+		PersonDetectorPath: filepath.Join(cfg.ModelsDir, models.PersonDetectorFile),
 	})
 	engineReason := ""
 	if err != nil {

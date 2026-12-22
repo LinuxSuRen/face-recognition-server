@@ -149,6 +149,10 @@ type ortEngine struct {
 	eyeSession *ort.DynamicAdvancedSession
 	eyeInput   *ort.Tensor[float32]
 
+	// person is the optional whole-body detector; nil means the models
+	// directory has no person model.
+	person *personDetector
+
 	modelVersion string
 }
 
@@ -225,6 +229,25 @@ func New(opts engine.Options) (engine.Engine, error) {
 		}
 	}
 
+	var person *personDetector
+	if opts.PersonDetectorPath != "" {
+		if info, statErr := os.Stat(opts.PersonDetectorPath); statErr == nil && !info.IsDir() {
+			person, err = loadPersonDetector(opts.PersonDetectorPath)
+			if err != nil {
+				detector.Destroy()
+				recognizer.Destroy()
+				recognizerInput.Destroy()
+				if eyeInput != nil {
+					eyeInput.Destroy()
+				}
+				if eyeSession != nil {
+					eyeSession.Destroy()
+				}
+				return nil, err
+			}
+		}
+	}
+
 	return &ortEngine{
 		opts:            opts,
 		detector:        detector,
@@ -234,6 +257,7 @@ func New(opts engine.Options) (engine.Engine, error) {
 		recognizerInput: recognizerInput,
 		eyeSession:      eyeSession,
 		eyeInput:        eyeInput,
+		person:          person,
 		modelVersion:    modelVersion(opts.RecognizerPath),
 	}, nil
 }
@@ -254,6 +278,19 @@ func (e *ortEngine) Extract(img *engine.Image) ([]engine.ExtractedFace, error) {
 // EyesOpenSupported reports whether the eye-state classifier is loaded.
 func (e *ortEngine) EyesOpenSupported() bool {
 	return e.eyeSession != nil
+}
+
+// PersonDetectionSupported reports whether the whole-body detector is loaded.
+func (e *ortEngine) PersonDetectionSupported() bool {
+	return e.person != nil
+}
+
+// DetectPersons returns whole-body boxes, largest first.
+func (e *ortEngine) DetectPersons(img *engine.Image) ([]engine.PersonBox, error) {
+	if e.person == nil {
+		return nil, engine.ErrEngineUnavailable
+	}
+	return e.person.detectPersons(img)
 }
 
 // ModelVersion identifies the recognizer weights: file name plus a short
@@ -282,6 +319,9 @@ func (e *ortEngine) Close() error {
 		errs = append(errs, e.eyeSession.Destroy())
 	}
 	e.eyeMu.Unlock()
+	if e.person != nil {
+		errs = append(errs, e.person.close())
+	}
 	return errors.Join(errs...)
 }
 
