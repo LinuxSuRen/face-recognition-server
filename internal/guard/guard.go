@@ -623,25 +623,30 @@ func (m *Manager) LatestFrame() ([]byte, bool) {
 // Status is the UI projection of the guard state.
 type Status struct {
 	Settings
-	Running           bool       `json:"running"`
-	Ready             bool       `json:"ready"`
-	Locker            string     `json:"locker"`
-	Waker             string     `json:"waker,omitempty"`
-	EyesOpenSupported bool       `json:"eyes_open_supported"`
-	Detail            string     `json:"detail"`
-	Faces             []FaceInfo `json:"faces"`
-	KnownFaces        int        `json:"known_faces"`
-	UnknownFaces      int        `json:"unknown_faces"`
-	UnusableFaces     int        `json:"unusable_faces"`
-	Triggering        bool       `json:"triggering"`
-	TriggeringSince   string     `json:"triggering_since,omitempty"`
-	LastFrameAt       string     `json:"last_frame_at,omitempty"`
-	LastAnalysisAt    string     `json:"last_analysis_at,omitempty"`
-	LastLockAt        string     `json:"last_lock_at,omitempty"`
-	LastLockReason    string     `json:"last_lock_reason,omitempty"`
-	LastWakeAt        string     `json:"last_wake_at,omitempty"`
-	LastError         string     `json:"last_error,omitempty"`
-	HasFrame          bool       `json:"has_frame"`
+	Running           bool               `json:"running"`
+	Ready             bool               `json:"ready"`
+	Locker            string             `json:"locker"`
+	Waker             string             `json:"waker,omitempty"`
+	EyesOpenSupported bool               `json:"eyes_open_supported"`
+	Detail            string             `json:"detail"`
+	Faces             []FaceInfo         `json:"faces"`
+	KnownFaces        int                `json:"known_faces"`
+	UnknownFaces      int                `json:"unknown_faces"`
+	UnusableFaces     int                `json:"unusable_faces"`
+	Triggering        bool               `json:"triggering"`
+	TriggeringSince   string             `json:"triggering_since,omitempty"`
+	LastFrameAt       string             `json:"last_frame_at,omitempty"`
+	LastAnalysisAt    string             `json:"last_analysis_at,omitempty"`
+	LastLockAt        string             `json:"last_lock_at,omitempty"`
+	LastLockReason    string             `json:"last_lock_reason,omitempty"`
+	LastWakeAt        string             `json:"last_wake_at,omitempty"`
+	LastError         string             `json:"last_error,omitempty"`
+	HasFrame          bool               `json:"has_frame"`
+	TrustedPresent    bool               `json:"trusted_present"`
+	UserActive        bool               `json:"user_active"`
+	Present           bool               `json:"present"`
+	Motion            float64            `json:"motion,omitempty"`
+	Persons           []engine.PersonBox `json:"persons,omitempty"`
 }
 
 // Status returns a consistent snapshot.
@@ -686,6 +691,11 @@ func (m *Manager) Status() Status {
 	status.LastLockAt = formatTime(instance.lastLockAt)
 	status.LastLockReason = instance.lastLockReason
 	status.LastWakeAt = formatTime(instance.lastWakeAt)
+	status.TrustedPresent = instance.verdict.TrustedPresent
+	status.UserActive = instance.verdict.UserActive
+	status.Present = instance.verdict.Present
+	status.Motion = instance.verdict.Motion
+	status.Persons = instance.verdict.Persons
 	status.LastError = instance.lastError
 	return status
 }

@@ -197,7 +197,11 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	if trustedAwake {
 		trustedPresent = true
 		a.recordIdentity(now, img, identityFace)
-	} else if verdict.Unknown == 0 {
+	} else if verdict.Unknown == 0 && (len(persons) > 0 || len(faces) > 0) {
+		// activity and identity hold only keep trust while somebody is still
+		// in the frame: an empty room is "the owner left", even if the
+		// keyboard was used seconds ago. A head-down owner still has a body
+		// in view, so the hold keeps working for them.
 		trustedPresent = userActive
 		if !trustedPresent {
 			trustedPresent = a.identityHolds(now, settings, img, persons)

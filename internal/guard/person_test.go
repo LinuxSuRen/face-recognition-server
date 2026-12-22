@@ -78,16 +78,32 @@ func TestAnalyzerTrustsAwakeFace(t *testing.T) {
 	}
 }
 
-func TestAnalyzerUserActivityKeepsTrustWithoutFace(t *testing.T) {
+func TestAnalyzerUserActivityKeepsTrustWhileABodyIsVisible(t *testing.T) {
 	ctx := context.Background()
-	analyzer, _ := newPersonAnalyzer(t, nil, nil,
+	person := engine.PersonBox{BBoxXYXY: [4]float32{50, 60, 190, 280}}
+	analyzer, _ := newPersonAnalyzer(t, nil, []engine.PersonBox{person},
 		func() (time.Duration, bool) { return 10 * time.Second, true }, time.Now)
 	verdict, err := analyzer.analyze(ctx, bodyImage([3]uint8{200, 40, 40}))
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	if verdict.Known != 0 || !verdict.TrustedPresent || !verdict.UserActive {
-		t.Fatalf("active keyboard/mouse must keep trust without a face: %+v", verdict)
+		t.Fatalf("active keyboard/mouse with a body in view must keep trust: %+v", verdict)
+	}
+}
+
+func TestAnalyzerEmptyRoomDropsTrustDespiteActivity(t *testing.T) {
+	ctx := context.Background()
+	// no face, no body, but the keyboard was used seconds ago: this is the
+	// owner leaving, not a head turn, so the guard must arm
+	analyzer, _ := newPersonAnalyzer(t, nil, nil,
+		func() (time.Duration, bool) { return 10 * time.Second, true }, time.Now)
+	verdict, err := analyzer.analyze(ctx, bodyImage([3]uint8{200, 40, 40}))
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if verdict.TrustedPresent {
+		t.Fatalf("an empty room must drop trust even with recent activity: %+v", verdict)
 	}
 }
 
