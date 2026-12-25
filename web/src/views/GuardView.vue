@@ -20,14 +20,9 @@ const status = reactive({
   cooldown_seconds: 30,
   present_multiplier: 2,
   trusted_grace_seconds: 10,
-  activity_seconds: 120,
-  identity_hold_seconds: 300,
   person_detection: true,
-  appearance_threshold: 0.6,
-  activity_seconds: 120,
-  identity_hold_seconds: 300,
-  person_detection: true,
-  appearance_threshold: 0.6,
+  person_reid: true,
+  reid_threshold: 0.5,
   trigger: 'unknown_face',
   trust_mode: 'all',
   trusted_employee_ids: [],
@@ -52,6 +47,13 @@ const status = reactive({
   last_lock_reason: '',
   last_error: '',
   has_frame: false,
+  trusted_present: false,
+  session_active: false,
+  trusted_name: '',
+  reid_similarity: 0,
+  present: false,
+  motion: 0,
+  persons: [],
 })
 const form = reactive({
   enabled: false,
@@ -69,6 +71,9 @@ const form = reactive({
   require_eyes_open: false,
   eyes_idle_seconds: 60,
   eyes_confirm_seconds: 8,
+  person_detection: true,
+  person_reid: true,
+  reid_threshold: 0.5,
 })
 // employees available for the trust allowlist
 const employees = ref([])
@@ -141,6 +146,22 @@ const stateClass = computed(() => {
   return status.triggering ? 'warn' : 'ok'
 })
 
+// decisionRows explains, in human terms, why the guard is or is not locking.
+const decisionRows = computed(() => {
+  if (!status.enabled || !status.running) return []
+  const personCount = (status.persons || []).length
+  const similarity = status.session_active && status.reid_similarity >= 0
+    ? `${(status.reid_similarity * 100).toFixed(0)}%`
+    : '—'
+  return [
+    {label: '受信人', value: status.session_active ? (status.trusted_name || '已识别') : '无（未见受信人脸）'},
+    {label: '在场会话', value: status.session_active ? '已建立' : '未建立'},
+    {label: '人体检测', value: `${personCount} 人`},
+    {label: '外貌相似度', value: similarity},
+    {label: '结论', value: status.trusted_present ? '受信人在场，不锁屏' : '无受信人在场，计时锁定', highlight: true},
+  ]
+})
+
 const sourceHint = computed(() => {
   if (form.source.startsWith('image:')) {
     return '静态图片自测模式：循环播放这张图片，用于没有摄像头时验证整条链路。'
@@ -167,10 +188,9 @@ function applyStatus(data) {
       cooldown_seconds: data.cooldown_seconds,
       present_multiplier: data.present_multiplier ?? 2,
       trusted_grace_seconds: data.trusted_grace_seconds ?? 10,
-      activity_seconds: data.activity_seconds ?? 120,
-      identity_hold_seconds: data.identity_hold_seconds ?? 300,
       person_detection: data.person_detection ?? true,
-      appearance_threshold: data.appearance_threshold ?? 0.6,
+      person_reid: data.person_reid ?? true,
+      reid_threshold: data.reid_threshold ?? 0.5,
       trigger: data.trigger,
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: data.trusted_employee_ids || [],
@@ -252,10 +272,9 @@ async function saveConfiguration() {
       cooldown_seconds: Number(form.cooldown_seconds),
       present_multiplier: Number(form.present_multiplier),
       trusted_grace_seconds: Number(form.trusted_grace_seconds),
-      activity_seconds: Number(form.activity_seconds),
-      identity_hold_seconds: Number(form.identity_hold_seconds),
       person_detection: Boolean(form.person_detection),
-      appearance_threshold: Number(form.appearance_threshold),
+      person_reid: Boolean(form.person_reid),
+      reid_threshold: Number(form.reid_threshold),
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
@@ -363,6 +382,14 @@ onUnmounted(() => {
       </header>
       <p v-if="status.detail" class="muted">状态：{{ status.detail }}</p>
       <p v-if="status.last_error" class="error">{{ status.last_error }}</p>
+
+      <div v-if="status.running && status.ready" class="decision-basis">
+        <strong>判定依据</strong>
+        <div v-for="row in decisionRows" :key="row.label" class="decision-row">
+          <span class="muted">{{ row.label }}</span>
+          <span :class="row.highlight ? 'decision-highlight' : ''">{{ row.value }}</span>
+        </div>
+      </div>
 
       <div class="actions">
         <button class="primary" :disabled="busy" @click="testLock">立即测试锁屏</button>
@@ -622,37 +649,11 @@ onUnmounted(() => {
 
       <div class="setting-row">
         <div>
-          <strong>对人的管控（人脸只是其中一种信号）</strong>
+          <strong>对人的管控（人脸只是建立身份的入口）</strong>
           <p class="muted">
-            低头、转头或拿东西时人脸会离开画面，但不等于人离开。这里把「键鼠活动」「人体检测 + 外观一致」
-            作为补充信号：正在操作键盘鼠标、或人脸短暂丢失但身体仍在且外观匹配，都不锁屏；换了一个人才会立即按未授权处理。
+            识别到授信人脸后，会为这个人开启一个「在场会话」：只要身体还在画面、且外貌（行人重识别特征）与刚才一致，
+            就持续认为受信人在场——低头、转头、拿东西都不锁屏。人离开画面、或换了一个人，才按离开锁定。
           </p>
-        </div>
-      </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="guard-activity">活动门控（秒）</label>
-          <input
-            id="guard-activity"
-            v-model.number="form.activity_seconds"
-            type="number"
-            min="0"
-            max="3600"
-            @input="dirty = true"
-          />
-          <p class="muted">键鼠空闲低于这个时长即视为「受信人在场」，永不因低头锁屏；0 表示关闭该门控。</p>
-        </div>
-        <div class="field">
-          <label for="guard-identity-hold">身份保持期（秒）</label>
-          <input
-            id="guard-identity-hold"
-            v-model.number="form.identity_hold_seconds"
-            type="number"
-            min="0"
-            max="3600"
-            @input="dirty = true"
-          />
-          <p class="muted">受信人脸消失后，只要身体仍在且外观一致，继续保持受信这么久；0 表示关闭。</p>
         </div>
       </div>
       <div class="field-row">
@@ -667,21 +668,34 @@ onUnmounted(() => {
             />
             <span class="slider"></span>
           </label>
-          <p class="muted">用 YOLOX 检测整人，让人脸丢失时仍能跟踪「是不是刚才那个人」。</p>
+          <p class="muted">用 YOLOX 检测整人，作为「受信人还在画面」的信号。</p>
         </div>
         <div class="field">
-          <label for="guard-appearance">外观相似度阈值</label>
-          <input
-            id="guard-appearance"
-            v-model.number="form.appearance_threshold"
-            type="number"
-            min="0"
-            max="1"
-            step="0.05"
-            @input="dirty = true"
-          />
-          <p class="muted">身体外观（衣服颜色）一致到该相似度才算同一个人；越高越严格。</p>
+          <label for="guard-person-reid">外貌一致性（换人检测）</label>
+          <label class="switch">
+            <input
+              id="guard-person-reid"
+              v-model="form.person_reid"
+              type="checkbox"
+              @change="dirty = true"
+            />
+            <span class="slider"></span>
+          </label>
+          <p class="muted">用行人重识别（ReID）特征判断「还是同一个人」；关闭后只要有人体就保持不锁。</p>
         </div>
+      </div>
+      <div class="field">
+        <label for="guard-reid-threshold">外貌相似度阈值</label>
+        <input
+          id="guard-reid-threshold"
+          v-model.number="form.reid_threshold"
+          type="number"
+          min="0"
+          max="1"
+          step="0.05"
+          @input="dirty = true"
+        />
+        <p class="muted">身体外貌特征与受信人的余弦相似度达到该值才算同一个人；越高越严格。</p>
       </div>
 
       <p v-if="status.last_wake_at" class="muted">最近唤醒：{{ status.last_wake_at }}</p>
@@ -873,6 +887,30 @@ onUnmounted(() => {
   border-radius: 8px;
   padding: 8px 12px;
   font-size: 13px;
+}
+
+.decision-basis {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.decision-basis strong {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.decision-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 14px;
+}
+
+.decision-highlight {
+  font-weight: 600;
 }
 
 .actions {
