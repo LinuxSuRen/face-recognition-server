@@ -203,6 +203,24 @@ release in one go.
 > this binding requests. Use the Linux container or a newer machine for local
 > inference there.
 
+## Use an existing employee for face login
+
+As an administrator, open **我的人脸 → 关联已有员工** for your own account,
+or **系统管理 → 用户管理 → 人脸登录** for another account. Search by employee
+number or name and verify the person and **all** their samples before
+confirming: the employee will be able to sign in with that account's role.
+Only enabled, manually enrolled employees with face features and no existing
+account link are offered. Each account and employee can have only one link.
+
+Login reads the employee's current samples without copying photos or vectors.
+Only admins may change linked employees and their samples; external enrollment
+tokens cannot maintain login credentials. Non-admin users can see their link
+but cannot change it. While linked, independent account samples are retained
+but inactive. Disabling the employee or removing their last usable sample stops
+new face logins without falling back to personal samples. **解除关联** preserves
+the employee record. Unlinking or deleting the employee restores the account's
+previous personal samples. Password and OIDC login are unaffected.
+
 ## Face login from a phone or another computer
 
 Open the login page in the device's browser. **人脸登录** uses that device's
@@ -531,7 +549,9 @@ All list endpoints share the pagination contract
 | POST | `/api/v1/auth/logout` | drop the session |
 | GET | `/api/v1/auth/session` | current user, auth/SSO state |
 | GET | `/api/v1/auth/oauth/{start,callback}` | OIDC authorization-code + PKCE flow |
-| GET / POST / DELETE | `/api/v1/me/faces` | manage my bound login faces |
+| GET / POST / DELETE | `/api/v1/me/faces` | personal login samples; GET also reports linked employee and permission |
+| GET | `/api/v1/users/eligible-employees?q=...` | search up to 50 available employees by name or number (admin) |
+| PUT | `/api/v1/users/{id}/employee` | link or replace with `{"employee_id":123}`, unlink with `{"employee_id":null}` (admin) |
 | POST / GET | `/api/v1/users` | create / page platform users (admin) |
 | PATCH | `/api/v1/users/{id}` | rename, reset password (deletes the bootstrap credential file), toggle, role (admin) |
 | POST / GET | `/api/v1/tokens` | issue (scope-picked) / list API tokens (admin) |

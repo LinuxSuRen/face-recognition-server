@@ -1,13 +1,18 @@
 <script setup>
-import {onMounted, reactive, ref} from 'vue'
+import {onMounted, onUnmounted, reactive, ref} from 'vue'
 import {adminApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
 import CameraSettings from '../components/CameraSettings.vue'
 import HttpsSettings from '../components/HttpsSettings.vue'
+import EmployeeBinding from '../components/EmployeeBinding.vue'
 
 const notice = ref('')
 const users = ref([])
 const userPage = reactive({page: 1, total: 0, pageSize: 20})
+const usersLoading = ref(false)
+const userMessage = ref('')
+let userRequest, noticeTimer
+let disposed = false
 const tokens = ref([])
 const loginEvents = ref([])
 const eventPage = reactive({page: 1, total: 0, pageSize: 10})
@@ -20,17 +25,32 @@ const tokenForm = reactive({name: '', scopes: []})
 const issuedToken = ref('')
 
 function setNotice(text) {
+  if (disposed) return
+  clearTimeout(noticeTimer)
   notice.value = text
-  if (text) setTimeout(() => (notice.value === text ? (notice.value = '') : null), 6000)
+  if (text) noticeTimer = setTimeout(() => (notice.value = ''), 6000)
 }
 
-async function loadUsers() {
+async function loadUsers(page = userPage.page, message = '') {
+  if (disposed) return
+  userRequest?.abort()
+  const controller = new AbortController()
+  userRequest = controller
+  usersLoading.value = true
+  userMessage.value = ''
   try {
-    const data = await adminApi.listUsers({page: userPage.page, page_size: userPage.pageSize})
+    const data = await adminApi.listUsers({page, page_size: userPage.pageSize}, controller.signal)
+    if (controller.signal.aborted) return
     users.value = data.data || []
     userPage.total = data.total || 0
+    userPage.page = page
+    userMessage.value = message
   } catch (error) {
-    setNotice(friendlyError(error))
+    if (controller.signal.aborted) return
+    users.value = []
+    userMessage.value = friendlyError(error)
+  } finally {
+    if (controller === userRequest) usersLoading.value = false
   }
 }
 
@@ -160,6 +180,11 @@ onMounted(() => {
   loadLoginEvents()
   loadSettings()
 })
+onUnmounted(() => {
+  disposed = true
+  userRequest?.abort()
+  clearTimeout(noticeTimer)
+})
 </script>
 
 <template>
@@ -184,23 +209,34 @@ onMounted(() => {
         </select>
         <button type="submit">创建</button>
       </form>
-      <table>
+      <p v-if="userMessage" role="status" class="muted">{{ userMessage }}</p>
+      <button v-if="!users.length && !usersLoading && userMessage" @click="loadUsers()">重新加载</button>
+      <table class="users" :aria-busy="usersLoading">
         <thead>
-          <tr><th>用户名</th><th>显示名</th><th>角色</th><th>状态</th><th>操作</th></tr>
+          <tr><th>用户名</th><th>显示名</th><th>角色</th><th>状态</th><th>人脸登录</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="user in users" :key="user.id">
-            <td>{{ user.username }}</td>
-            <td>{{ user.display_name || '—' }}</td>
-            <td>{{ user.role === 'admin' ? '管理员' : '普通用户' }}</td>
-            <td>{{ user.enabled ? '启用' : '停用' }}</td>
-            <td class="ops">
+            <td data-label="用户名">{{ user.username }}</td>
+            <td data-label="显示名">{{ user.display_name || '—' }}</td>
+            <td data-label="角色">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</td>
+            <td data-label="状态">{{ user.enabled ? '启用' : '停用' }}</td>
+            <td data-label="人脸登录">
+              <EmployeeBinding :user-id="user.id" :username="user.username" :role="user.role" :employee="user.employee"
+                can-bind :disabled="usersLoading" @changed="loadUsers(userPage.page, `${user.username}：${$event}`)" />
+            </td>
+            <td data-label="操作" class="ops">
               <button class="link" @click="toggleUser(user)">{{ user.enabled ? '停用' : '启用' }}</button>
               <button class="link" @click="resetPassword(user)">重置密码</button>
             </td>
           </tr>
         </tbody>
       </table>
+      <div v-if="userPage.total > userPage.pageSize" class="pager">
+        <button :disabled="usersLoading || userPage.page <= 1" @click="loadUsers(userPage.page - 1)">上一页</button>
+        <span>{{ userPage.page }} / {{ Math.ceil(userPage.total / userPage.pageSize) }}</span>
+        <button :disabled="usersLoading || userPage.page * userPage.pageSize >= userPage.total" @click="loadUsers(userPage.page + 1)">下一页</button>
+      </div>
     </section>
 
     <section class="panel">
@@ -486,5 +522,16 @@ button.link.danger {
   justify-content: center;
   gap: 12px;
   margin-top: 12px;
+}
+.users td { overflow-wrap: anywhere; }
+@media (max-width: 780px) {
+  .users, .users tbody, .users tr { display: block; }
+  .users thead { display: none; }
+  .users tr { border-top: 1px solid var(--line); padding-block: 8px; }
+  .users td { display: flex; align-items: center; gap: 8px; border: none; padding: 5px 0; }
+  .users td::before { content: attr(data-label); flex: 0 0 60px; color: var(--muted); font-size: 13px; }
+  .users .link, .pager button { min-height: 44px; }
+  .pager { flex-wrap: wrap; }
+  .pager button { padding-inline: 8px; }
 }
 </style>

@@ -81,8 +81,14 @@ export const rtspApi = {
 }
 
 export const adminApi = {
-  listUsers(params) {
-    return request(`/api/v1/users${queryString(params)}`)
+  listUsers(params, signal) {
+    return request(`/api/v1/users${queryString(params)}`, {signal, cache: 'no-store'})
+  },
+  eligibleEmployees(q = '', signal) {
+    return request(`/api/v1/users/eligible-employees${queryString({q})}`, {signal, cache: 'no-store'})
+  },
+  bindEmployee(userID, employeeID, signal) {
+    return request(`/api/v1/users/${userID}/employee`, {method: 'PUT', body: JSON.stringify({employee_id: employeeID}), signal})
   },
   createUser(body) {
     return request('/api/v1/users', {method: 'POST', body: JSON.stringify(body)})
@@ -117,16 +123,16 @@ export const adminApi = {
 }
 
 export const meApi = {
-  listFaces() {
-    return request('/api/v1/me/faces')
+  listFaces(signal) {
+    return request('/api/v1/me/faces', {signal, cache: 'no-store'})
   },
-  addFace(file) {
+  addFace(file, signal) {
     const form = new FormData()
     form.append('image', file)
-    return request('/api/v1/me/faces', {method: 'POST', body: form})
+    return request('/api/v1/me/faces', {method: 'POST', body: form, signal})
   },
-  deleteFace(id) {
-    return request(`/api/v1/me/faces/${id}`, {method: 'DELETE'})
+  deleteFace(id, signal) {
+    return request(`/api/v1/me/faces/${id}`, {method: 'DELETE', signal})
   },
   faceLogin(file, signal) {
     const form = new FormData()
