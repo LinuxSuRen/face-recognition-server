@@ -55,10 +55,10 @@ export const facesApi = {
   deleteSample(employeeId, sampleId) {
     return request(`/api/v1/faces/employees/${employeeId}/samples/${sampleId}`, {method: 'DELETE'})
   },
-  recognize(file) {
+  recognize(file, signal) {
     const form = new FormData()
     form.append('image', file)
-    return request('/api/v1/faces/recognize', {method: 'POST', body: form})
+    return request('/api/v1/faces/recognize', {method: 'POST', body: form, signal})
   },
 }
 
@@ -135,6 +135,20 @@ export const meApi = {
   },
   faceLoginLiveness(form) {
     return request('/api/v1/auth/face-login', {method: 'POST', body: form})
+  },
+}
+
+export const cameraApi = {
+  settings(source = '', signal) {
+    return request(`/api/v1/camera/settings${queryString({source})}`, {signal, cache: 'no-store'})
+  },
+  apply(config, signal) {
+    return request('/api/v1/camera/settings', {method: 'PUT', body: JSON.stringify(config), signal})
+  },
+  async frame(signal) {
+    const response = await fetch('/api/v1/camera/frame', {signal, cache: 'no-store'})
+    if (!response.ok) throw new Error('服务端摄像头暂时不可用，请检查采集设置和设备连接')
+    return response.blob()
   },
 }
 
