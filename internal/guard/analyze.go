@@ -37,16 +37,18 @@ type FaceAnalyzer struct {
 	engine     engine.Engine
 	store      *store.Store
 	thresholds recognizer.Thresholds
-	// idle gates the eyes policy on keyboard/mouse inactivity and powers the
-	// "active use = trusted presence" signal; nil means the platform cannot
-	// measure idleness.
+	// idle gates the eyes policy on keyboard/mouse inactivity; nil means the
+	// platform cannot measure idleness.
 	idle screenlock.IdleFunc
 	// now overrides the clock in tests.
 	now func() time.Time
 
-	// personProvider detects whole bodies so the identity survives a head
-	// that turns out of frame.
+	// personProvider detects whole bodies, the presence signal that survives a
+	// head turned out of frame.
 	personProvider engine.PersonDetectorProvider
+	// reidProvider embeds a whole-body crop into an appearance feature so the
+	// guard can tell "the same person is still here" from "somebody else".
+	reidProvider engine.PersonReidProvider
 
 	mu         sync.Mutex
 	eyeSamples []eyeSample
@@ -54,9 +56,16 @@ type FaceAnalyzer struct {
 	motion       motionDetector
 	lastPresence time.Time
 
-	identityMu        sync.Mutex
-	lastTrustedAt     time.Time
-	trustedAppearance []float32
+	// session state: once a trusted awake face is seen, the guard keeps
+	// trusting the person while a body is in frame and its appearance matches
+	// the recorded re-identification embedding. There is no fixed expiry; the
+	// session ends only when the body leaves the frame (the trigger arms) or
+	// the appearance changes (somebody else took the seat).
+	sessionMu         sync.Mutex
+	sessionActive     bool
+	sessionPersonName string
+	sessionEmbedding  []float32
+	sessionSince      time.Time
 }
 
 // eyesOpenSupported reports whether the engine can classify eye state.
@@ -75,12 +84,17 @@ func NewFaceAnalyzer(eng engine.Engine, st *store.Store, thresholds recognizer.T
 	if provider, ok := eng.(engine.PersonDetectorProvider); ok {
 		analyzer.personProvider = provider
 	}
+	if provider, ok := eng.(engine.PersonReidProvider); ok {
+		analyzer.reidProvider = provider
+	}
 	return analyzer.analyze
 }
 
 // analyze extracts the faces of one frame, classifies each one, and fuses the
-// per-frame results with person presence, appearance continuity and input
-// activity into one "trusted person is here" signal.
+// per-frame results with a whole-body "session": a trusted awake face opens a
+// session for that person, and the session keeps the screen unlocked while the
+// person's body stays in frame with a matching appearance — no matter whether
+// the face is visible.
 func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict, error) {
 	faces, err := a.engine.Extract(img)
 	if err != nil {
@@ -113,15 +127,14 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		a.resetEyes()
 	}
 
-	// whole-body detections keep the identity attached to the owner when the
-	// face briefly leaves the frame
+	// whole-body detections carry the presence of the trusted person while the
+	// face is out of view (head down, turned away)
 	var persons []engine.PersonBox
 	if settings.PersonDetection && a.personProvider != nil && a.personProvider.PersonDetectionSupported() {
 		if detected, detectErr := a.personProvider.DetectPersons(img); detectErr == nil {
 			persons = detected
 		}
 	}
-	userActive := a.userActive(settings.ActivitySeconds)
 
 	version := a.engine.ModelVersion()
 	index := make([]recognizer.Template, 0, len(templates))
@@ -141,15 +154,16 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		})
 	}
 	verdict := Verdict{
-		Faces:      make([]FaceInfo, 0, len(faces)),
-		Present:    present,
-		Motion:     motion,
-		Persons:    persons,
-		UserActive: userActive,
+		Faces:   make([]FaceInfo, 0, len(faces)),
+		Present: present,
+		Motion:  motion,
+		Persons: persons,
 	}
 	matchedTrusted := false
 	trustedAwake := false
+	eyesClosedTrusted := false
 	var identityFace engine.Face
+	var identityName string
 	for _, face := range faces {
 		info := FaceInfo{BBox: face.Face.BBoxXYXY}
 		if face.Embedding == nil {
@@ -166,13 +180,14 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 			confirmed := eyesPolicy && a.eyesClosedConfirmed(closed, face.EyesOpen != nil,
 				time.Duration(settings.EyesConfirmSeconds)*time.Second)
 			if confirmed {
-				// resting with eyes closed is not a present user: the
-				// identity stays in the audit, but the trigger arms like an
-				// unknown face
+				// resting with eyes closed is not a present user: the identity
+				// stays in the audit, but the trigger arms regardless of the
+				// body session
 				info.Status = "eyes_closed"
 				info.Name = result.Name
 				info.Similarity = result.Similarity
 				verdict.Unknown++
+				eyesClosedTrusted = true
 			} else {
 				info.Status = "known"
 				info.Name = result.Name
@@ -180,6 +195,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 				verdict.Known++
 				trustedAwake = true
 				identityFace = face.Face
+				identityName = result.Name
 			}
 		} else {
 			info.Status = "unknown"
@@ -189,25 +205,44 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		verdict.Faces = append(verdict.Faces, info)
 	}
 
-	// fuse the "a trusted person is here" signal across face, input activity
-	// and appearance continuity. An explicit stranger (a recognised face that
-	// is not in the trust list) always wins: while a stranger is in view the
-	// screen locks, even if somebody is typing at the machine.
-	trustedPresent := false
+	// Open (or refresh) the trusted-person session from a recognised awake
+	// face, recording the person's re-identification appearance.
 	if trustedAwake {
+		a.recordSession(now, identityName, a.embedIdentity(img, identityFace, persons))
+	}
+
+	// Maintain the session. A trusted awake face is present by definition.
+	// Otherwise, while the body is still in frame, the session keeps trust if
+	// its appearance matches the recorded one (or re-identification is
+	// disabled). A stranger's face in the frame does not end the session — the
+	// guard only cares whether the trusted person is present.
+	trustedPresent := false
+	reidSimilarity := 0.0
+	switch {
+	case trustedAwake:
 		trustedPresent = true
-		a.recordIdentity(now, img, identityFace)
-	} else if verdict.Unknown == 0 && (len(persons) > 0 || len(faces) > 0) {
-		// activity and identity hold only keep trust while somebody is still
-		// in the frame: an empty room is "the owner left", even if the
-		// keyboard was used seconds ago. A head-down owner still has a body
-		// in view, so the hold keeps working for them.
-		trustedPresent = userActive
-		if !trustedPresent {
-			trustedPresent = a.identityHolds(now, settings, img, persons)
+	case eyesClosedTrusted:
+		// the trusted person is resting with closed eyes: treat as absent
+		trustedPresent = false
+	case a.hasSession() && settings.PersonDetection && len(persons) > 0:
+		if !settings.PersonReid || a.reidProvider == nil || !a.reidProvider.PersonReidSupported() {
+			// re-identification disabled: any body keeps the trust
+			trustedPresent = true
+		} else {
+			best := a.bestPersonMatch(img, persons)
+			reidSimilarity = best
+			if best >= settings.ReidThreshold {
+				trustedPresent = true
+			} else {
+				// somebody else took the seat: drop the session
+				a.endSession()
+			}
 		}
 	}
 	verdict.TrustedPresent = trustedPresent
+	verdict.SessionActive = a.hasSession()
+	verdict.TrustedName = a.sessionName()
+	verdict.ReidSimilarity = reidSimilarity
 
 	if !matchedTrusted {
 		// no trusted face in this frame: a returning face starts with a clean
@@ -217,55 +252,81 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	return verdict, nil
 }
 
-// userActive reports recent keyboard/mouse activity, which counts as the
-// trusted owner being present even when the face is out of view.
-func (a *FaceAnalyzer) userActive(seconds int) bool {
-	if a.idle == nil || seconds <= 0 {
-		return false
+// embedIdentity returns the re-identification embedding of the person the
+// trusted face belongs to: the whole-body box containing the face, or the
+// torso window under the face when no body box is available.
+func (a *FaceAnalyzer) embedIdentity(img *engine.Image, face engine.Face, persons []engine.PersonBox) []float32 {
+	if a.reidProvider == nil || !a.reidProvider.PersonReidSupported() {
+		return nil
 	}
-	idle, known := a.idle()
-	if !known {
-		return false
+	box := personBoxFromFace(face, persons, img.Width, img.Height)
+	embedding, err := a.reidProvider.EmbedPerson(img, box)
+	if err != nil {
+		return nil
 	}
-	return idle < time.Duration(seconds)*time.Second
+	return embedding
 }
 
-// recordIdentity stores the time and torso appearance of the trusted, awake
-// owner; it is the anchor for the identity hold.
-func (a *FaceAnalyzer) recordIdentity(now time.Time, img *engine.Image, face engine.Face) {
-	signature := appearanceSignature(img, torsoFromFace(face, img.Width, img.Height))
-	a.identityMu.Lock()
-	a.lastTrustedAt = now
-	if signature != nil {
-		a.trustedAppearance = signature
+// bestPersonMatch returns the highest cosine similarity between the session
+// embedding and any detected person's embedding, or -1 when nothing matches.
+func (a *FaceAnalyzer) bestPersonMatch(img *engine.Image, persons []engine.PersonBox) float64 {
+	template := a.sessionEmbeddingCopy()
+	if template == nil {
+		return -1
 	}
-	a.identityMu.Unlock()
-}
-
-// identityHolds reports whether the trusted owner is still there: the hold
-// window has not expired, at least one person is detected, and that person's
-// torso appearance matches the recorded one.
-func (a *FaceAnalyzer) identityHolds(now time.Time, settings Settings, img *engine.Image, persons []engine.PersonBox) bool {
-	if settings.IdentityHoldSeconds <= 0 || !settings.PersonDetection || len(persons) == 0 {
-		return false
-	}
-	a.identityMu.Lock()
-	last := a.lastTrustedAt
-	appearance := a.trustedAppearance
-	a.identityMu.Unlock()
-	if last.IsZero() || appearance == nil {
-		return false
-	}
-	if now.Sub(last) > time.Duration(settings.IdentityHoldSeconds)*time.Second {
-		return false
-	}
+	best := -1.0
 	for _, person := range persons {
-		signature := appearanceSignature(img, torsoFromPerson(person, img.Width, img.Height))
-		if signature != nil && appearanceSimilarity(signature, appearance) >= settings.AppearanceThreshold {
-			return true
+		embedding, err := a.reidProvider.EmbedPerson(img, person)
+		if err != nil || embedding == nil {
+			continue
+		}
+		if similarity := cosineSimilarity(template, embedding); similarity > best {
+			best = similarity
 		}
 	}
-	return false
+	return best
+}
+
+func (a *FaceAnalyzer) recordSession(now time.Time, name string, embedding []float32) {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	a.sessionActive = true
+	a.sessionSince = now
+	if name != "" {
+		a.sessionPersonName = name
+	}
+	if embedding != nil {
+		a.sessionEmbedding = embedding
+	}
+}
+
+func (a *FaceAnalyzer) endSession() {
+	a.sessionMu.Lock()
+	a.sessionActive = false
+	a.sessionEmbedding = nil
+	a.sessionSince = time.Time{}
+	a.sessionMu.Unlock()
+}
+
+func (a *FaceAnalyzer) hasSession() bool {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return a.sessionActive
+}
+
+func (a *FaceAnalyzer) sessionName() string {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return a.sessionPersonName
+}
+
+func (a *FaceAnalyzer) sessionEmbeddingCopy() []float32 {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	if a.sessionEmbedding == nil {
+		return nil
+	}
+	return append([]float32(nil), a.sessionEmbedding...)
 }
 
 // idleAllows reports whether the user has been idle long enough to apply the

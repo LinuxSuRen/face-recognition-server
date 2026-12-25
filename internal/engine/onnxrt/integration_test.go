@@ -3,6 +3,7 @@
 package onnxrt
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,4 +182,108 @@ func TestIntegrationPersonDetection(t *testing.T) {
 	if persons[0].BBoxXYXY[2]-persons[0].BBoxXYXY[0] < 100 {
 		t.Fatalf("person box too small: %+v", persons[0])
 	}
+}
+
+// TestIntegrationPersonReid verifies the optional re-identification model: it
+// embeds the detected person, is deterministic for the same crop, and puts a
+// background crop far from the person embedding.
+func TestIntegrationPersonReid(t *testing.T) {
+	modelsDir := os.Getenv("FACE_RECOGNITION_MODELS")
+	if modelsDir == "" {
+		modelsDir = "models"
+	}
+	detector := filepath.Join(modelsDir, "face_detection_yunet.onnx")
+	recognizerModel := filepath.Join(modelsDir, "face_recognition_sface.onnx")
+	personModel := filepath.Join(modelsDir, "object_detection_yolox_2022nov.onnx")
+	reidModel := filepath.Join(modelsDir, "person_reid_vit_tiny.onnx")
+	for _, path := range []string{detector, recognizerModel, personModel, reidModel} {
+		if _, err := os.Stat(path); err != nil {
+			t.Skipf("model missing, run scripts/download-models: %v", err)
+		}
+	}
+	photo, err := fetchSamplePhoto(t)
+	if err != nil {
+		t.Skipf("sample photo unavailable (offline?): %v", err)
+	}
+	img, err := engine.DecodeImage(photo)
+	if err != nil {
+		t.Fatalf("decoding sample photo: %v", err)
+	}
+	faceEngine, err := engine.New(engine.Options{
+		DetectorPath:       detector,
+		RecognizerPath:     recognizerModel,
+		PersonDetectorPath: personModel,
+		PersonReidPath:     reidModel,
+	})
+	if err != nil {
+		t.Fatalf("building engine: %v", err)
+	}
+	defer faceEngine.Close()
+
+	reidProvider, ok := faceEngine.(engine.PersonReidProvider)
+	if !ok || !reidProvider.PersonReidSupported() {
+		t.Fatalf("engine must report reid support when the model is loaded")
+	}
+	personProvider := faceEngine.(engine.PersonDetectorProvider)
+	persons, err := personProvider.DetectPersons(img)
+	if err != nil {
+		t.Fatalf("detect persons: %v", err)
+	}
+	if len(persons) == 0 {
+		t.Fatalf("the sample photo must contain one person")
+	}
+
+	person := persons[0]
+	embedding, err := reidProvider.EmbedPerson(img, person)
+	if err != nil {
+		t.Fatalf("embed person: %v", err)
+	}
+	if len(embedding) != 512 {
+		t.Fatalf("expected 512-dim embedding, got %d", len(embedding))
+	}
+	if norm := cosineNorm(embedding); norm < 0.999 || norm > 1.001 {
+		t.Fatalf("embedding must be L2-normalized, norm=%f", norm)
+	}
+
+	again, err := reidProvider.EmbedPerson(img, person)
+	if err != nil {
+		t.Fatalf("embed person again: %v", err)
+	}
+	if self := cosineSimilarity(embedding, again); self < 0.9999 {
+		t.Fatalf("same crop must embed identically, cosine=%f", self)
+	}
+
+	// a corner crop that is clearly background must be far from the person
+	bg := engine.PersonBox{BBoxXYXY: [4]float32{0, 0, 120, 240}}
+	bgEmbedding, err := reidProvider.EmbedPerson(img, bg)
+	if err != nil {
+		t.Fatalf("embed background: %v", err)
+	}
+	if bgEmbedding == nil {
+		t.Fatalf("background crop must still produce an embedding")
+	}
+	if dist := cosineSimilarity(embedding, bgEmbedding); dist > 0.85 {
+		t.Fatalf("person and background embeddings too close: cosine=%f", dist)
+	}
+}
+
+// cosineSimilarity is the dot product of two L2-normalized vectors.
+func cosineSimilarity(a, b []float32) float64 {
+	if len(a) != len(b) || len(a) == 0 {
+		return 0
+	}
+	dot := 0.0
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+	}
+	return dot
+}
+
+// cosineNorm is the L2 norm of a vector.
+func cosineNorm(a []float32) float64 {
+	sum := 0.0
+	for _, v := range a {
+		sum += float64(v) * float64(v)
+	}
+	return math.Sqrt(sum)
 }

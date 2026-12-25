@@ -81,6 +81,7 @@ func main() {
 		RecognizerPath:     filepath.Join(cfg.ModelsDir, models.RecognizerFile),
 		EyeStatePath:       filepath.Join(cfg.ModelsDir, models.EyeStateFile),
 		PersonDetectorPath: filepath.Join(cfg.ModelsDir, models.PersonDetectorFile),
+		PersonReidPath:     filepath.Join(cfg.ModelsDir, models.PersonReidFile),
 	})
 	engineReason := ""
 	if err != nil {

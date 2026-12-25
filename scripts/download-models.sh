@@ -42,5 +42,8 @@ download \
 download \
     "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx" \
     "object_detection_yolox_2022nov.onnx"
+download \
+    "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/main/onnx/model.onnx" \
+    "person_reid_vit_tiny.onnx"
 
 echo "models ready in $OUTPUT_DIR"

@@ -23,4 +23,10 @@ const (
 	// licensed opencv_zoo YOLOX (object_detection_yolox_2022nov.onnx).
 	personDetectorSHA256 = "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
 	personDetectorSize   = 35858002
+
+	// personReidSHA256 / personReidSize describe the Apache-2.0 licensed
+	// ViT-Tiny person re-identification ONNX
+	// (obendidi/reid-vit-tiny-ONNX, onnx/model.onnx, FP32).
+	personReidSHA256 = "d962c772a09802ea5b56f421211bc95f883ec6f8ae06ff00402f8f1214ce710a"
+	personReidSize   = 22534916
 )

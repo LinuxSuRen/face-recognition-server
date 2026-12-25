@@ -152,6 +152,9 @@ type ortEngine struct {
 	// person is the optional whole-body detector; nil means the models
 	// directory has no person model.
 	person *personDetector
+	// reid is the optional re-identification embedder; nil means the models
+	// directory has no reid model.
+	reid *personReid
 
 	modelVersion string
 }
@@ -248,6 +251,28 @@ func New(opts engine.Options) (engine.Engine, error) {
 		}
 	}
 
+	var reid *personReid
+	if opts.PersonReidPath != "" {
+		if info, statErr := os.Stat(opts.PersonReidPath); statErr == nil && !info.IsDir() {
+			reid, err = loadPersonReid(opts.PersonReidPath)
+			if err != nil {
+				detector.Destroy()
+				recognizer.Destroy()
+				recognizerInput.Destroy()
+				if eyeInput != nil {
+					eyeInput.Destroy()
+				}
+				if eyeSession != nil {
+					eyeSession.Destroy()
+				}
+				if person != nil {
+					person.close()
+				}
+				return nil, err
+			}
+		}
+	}
+
 	return &ortEngine{
 		opts:            opts,
 		detector:        detector,
@@ -258,6 +283,7 @@ func New(opts engine.Options) (engine.Engine, error) {
 		eyeSession:      eyeSession,
 		eyeInput:        eyeInput,
 		person:          person,
+		reid:            reid,
 		modelVersion:    modelVersion(opts.RecognizerPath),
 	}, nil
 }
@@ -293,6 +319,19 @@ func (e *ortEngine) DetectPersons(img *engine.Image) ([]engine.PersonBox, error)
 	return e.person.detectPersons(img)
 }
 
+// PersonReidSupported reports whether the re-identification model is loaded.
+func (e *ortEngine) PersonReidSupported() bool {
+	return e.reid != nil
+}
+
+// EmbedPerson returns the appearance embedding of a whole-body crop.
+func (e *ortEngine) EmbedPerson(img *engine.Image, box engine.PersonBox) ([]float32, error) {
+	if e.reid == nil {
+		return nil, engine.ErrEngineUnavailable
+	}
+	return e.reid.embed(img, box)
+}
+
 // ModelVersion identifies the recognizer weights: file name plus a short
 // content hash, matching the reference pipeline's scheme.
 func (e *ortEngine) ModelVersion() string {
@@ -321,6 +360,9 @@ func (e *ortEngine) Close() error {
 	e.eyeMu.Unlock()
 	if e.person != nil {
 		errs = append(errs, e.person.close())
+	}
+	if e.reid != nil {
+		errs = append(errs, e.reid.close())
 	}
 	return errors.Join(errs...)
 }

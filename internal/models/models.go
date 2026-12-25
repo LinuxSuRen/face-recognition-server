@@ -31,6 +31,10 @@ const (
 	// PersonDetectorFile detects whole bodies so the guard keeps the identity
 	// attached to a person whose face is out of view (head down, turned away).
 	PersonDetectorFile = "object_detection_yolox_2022nov.onnx"
+	// PersonReidFile turns a whole-body crop into a re-identification
+	// embedding so the guard can tell "the same person is still here" from
+	// "somebody else took the seat" while the face is out of view.
+	PersonReidFile = "person_reid_vit_tiny.onnx"
 )
 
 // opencvZooBase points at the Apache-2.0 licensed opencv_zoo artifacts.
@@ -43,6 +47,11 @@ const eyeStateURL = "https://storage.openvinotoolkit.org/repositories/open_model
 // personDetectorURL points at the Apache-2.0 licensed opencv_zoo YOLOX export
 // (COCO 80 classes; class 0 is "person").
 const personDetectorURL = "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx"
+
+// personReidURL points at the Apache-2.0 licensed ViT-Tiny person re-identification
+// ONNX (commercial-safe training data). Input [8,3,256,128] RGB ImageNet-normalized,
+// output [8,512] L2-normalized embeddings.
+const personReidURL = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/main/onnx/model.onnx"
 
 // downloadAttempts bounds retries per artifact; GitHub raw occasionally drops
 // long transfers on flaky links.
@@ -90,6 +99,12 @@ func Default() []Artifact {
 			URL:    personDetectorURL,
 			SHA256: personDetectorSHA256,
 			Size:   personDetectorSize,
+		},
+		{
+			File:   PersonReidFile,
+			URL:    personReidURL,
+			SHA256: personReidSHA256,
+			Size:   personReidSize,
 		},
 	}
 }

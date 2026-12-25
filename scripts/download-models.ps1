@@ -22,6 +22,10 @@ $models = @(
     @{
         Url = "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx"
         Name = "object_detection_yolox_2022nov.onnx"
+    },
+    @{
+        Url = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/main/onnx/model.onnx"
+        Name = "person_reid_vit_tiny.onnx"
     }
 )
 

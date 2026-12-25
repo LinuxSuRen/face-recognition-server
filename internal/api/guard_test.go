@@ -460,28 +460,24 @@ func TestGuardPresenceTimeoutConfiguration(t *testing.T) {
 func TestGuardPersonManagementConfiguration(t *testing.T) {
 	handler, _, _, _, photo := guardTestServer(t)
 	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
-		"enabled":               true,
-		"source":                "image:" + photo,
-		"trigger":               "no_known_face",
-		"activity_seconds":      240,
-		"identity_hold_seconds": 600,
-		"person_detection":      false,
-		"appearance_threshold":  0.8,
+		"enabled":          true,
+		"source":           "image:" + photo,
+		"trigger":          "no_known_face",
+		"person_detection": true,
+		"person_reid":      true,
+		"reid_threshold":   0.8,
 	})
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("person-management configuration = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	status := decodeBody(t, recorder)
-	if status["activity_seconds"].(float64) != 240 ||
-		status["identity_hold_seconds"].(float64) != 600 ||
-		status["person_detection"] != false ||
-		status["appearance_threshold"].(float64) != 0.8 {
+	if status["person_detection"] != true ||
+		status["person_reid"] != true ||
+		status["reid_threshold"].(float64) != 0.8 {
 		t.Fatalf("status must expose the person-management knobs: %v", status)
 	}
 	for name, payload := range map[string]map[string]any{
-		"activity too big":       {"activity_seconds": 3601},
-		"identity hold too big":  {"identity_hold_seconds": 3601},
-		"appearance above range": {"appearance_threshold": 1.1},
+		"reid above range": {"reid_threshold": 1.1},
 	} {
 		body := map[string]any{
 			"enabled": true,

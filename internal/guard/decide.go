@@ -25,12 +25,17 @@ type Verdict struct {
 	// Persons lists whole-body detections when a person detector is loaded.
 	Persons []engine.PersonBox `json:"persons,omitempty"`
 	// TrustedPresent is the fused "a trusted person is here" signal: a
-	// recognised face, the identity-hold window with a matching appearance,
-	// or active keyboard/mouse use.
+	// recognised awake face, or a body in frame whose appearance matches the
+	// session's recorded one.
 	TrustedPresent bool `json:"trusted_present"`
-	// UserActive reports recent keyboard/mouse activity (false on platforms
-	// without an idle probe, which never counts as active).
-	UserActive bool `json:"user_active"`
+	// SessionActive reports whether a trusted-person session is open (a trusted
+	// awake face was seen and the person has not been judged gone or changed).
+	SessionActive bool `json:"session_active"`
+	// TrustedName is the enrolled name of the trusted person in the session.
+	TrustedName string `json:"trusted_name,omitempty"`
+	// ReidSimilarity is the best body appearance match against the session's
+	// recorded appearance (diagnostics; -1 when no body matched).
+	ReidSimilarity float64 `json:"reid_similarity,omitempty"`
 }
 
 // FaceInfo is the display projection of one analyzed face.

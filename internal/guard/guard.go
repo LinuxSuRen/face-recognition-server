@@ -90,23 +90,19 @@ const (
 	// SettingTrustedGrace is the minimum time the screen stays unlocked after
 	// the last trusted face, so turning the head cannot lock it.
 	SettingTrustedGrace = "guard_trusted_grace_seconds"
-	// SettingActivitySeconds is how long the keyboard/mouse may stay idle
-	// before "active use" stops counting as a trusted person being present
-	// (0 disables the gate). Active use never locks the screen.
-	SettingActivitySeconds = "guard_activity_seconds"
-	// SettingIdentityHoldSeconds keeps a recognised person "trusted" for this
-	// long after the face leaves the view, while a person is still detected
-	// and the appearance matches.
-	SettingIdentityHoldSeconds = "guard_identity_hold_seconds"
 	// SettingPersonDetection enables the whole-body detector that keeps the
 	// identity attached to a person when the face is out of view.
 	SettingPersonDetection = "guard_person_detection"
-	// SettingAppearanceThreshold is the minimum histogram similarity to keep
-	// treating a detected person as the same trusted owner.
-	SettingAppearanceThreshold = "guard_appearance_threshold"
-	SettingWakeOnTrusted       = "guard_wake_on_trusted"
-	SettingWakeDelay           = "guard_wake_delay_seconds"
-	SettingWakeCooldown        = "guard_wake_cooldown_seconds"
+	// SettingPersonReid enables the re-identification appearance check that
+	// tells "the same person is still here" from "somebody else took the
+	// seat". When disabled, any detected body keeps the session trusted.
+	SettingPersonReid = "guard_person_reid"
+	// SettingReidThreshold is the minimum cosine similarity between the
+	// session's recorded appearance and the body in frame to keep trust.
+	SettingReidThreshold = "guard_reid_threshold"
+	SettingWakeOnTrusted = "guard_wake_on_trusted"
+	SettingWakeDelay     = "guard_wake_delay_seconds"
+	SettingWakeCooldown  = "guard_wake_cooldown_seconds"
 )
 
 // Settings are the persisted guard preferences.
@@ -147,18 +143,15 @@ type Settings struct {
 	// TrustedGraceSeconds is the minimum time the screen stays unlocked after
 	// the last trusted face.
 	TrustedGraceSeconds int `json:"trusted_grace_seconds"`
-	// ActivitySeconds gates "active use = trusted presence" on input idleness
-	// (0 disables the gate). A typing/scrolling user is always trusted.
-	ActivitySeconds int `json:"activity_seconds"`
-	// IdentityHoldSeconds keeps a recognised person trusted after the face
-	// leaves the view while a person is detected and the appearance matches.
-	IdentityHoldSeconds int `json:"identity_hold_seconds"`
 	// PersonDetection enables the whole-body detector (when the engine has
-	// one) for identity hold and appearance matching.
+	// one) that carries the trusted-person session while the face is hidden.
 	PersonDetection bool `json:"person_detection"`
-	// AppearanceThreshold is the minimum histogram similarity to keep the
-	// identity hold (1 is an exact match).
-	AppearanceThreshold float64 `json:"appearance_threshold"`
+	// PersonReid enables the re-identification appearance check for the
+	// session; when disabled, any detected body keeps the session trusted.
+	PersonReid bool `json:"person_reid"`
+	// ReidThreshold is the minimum cosine similarity to keep the session's
+	// recorded appearance matching the body in frame.
+	ReidThreshold float64 `json:"reid_threshold"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -175,10 +168,9 @@ func DefaultSettings() Settings {
 		EyesConfirmSeconds:  8,
 		PresentMultiplier:   2,
 		TrustedGraceSeconds: 10,
-		ActivitySeconds:     120,
-		IdentityHoldSeconds: 300,
 		PersonDetection:     true,
-		AppearanceThreshold: 0.6,
+		PersonReid:          true,
+		ReidThreshold:       0.5,
 	}
 }
 
@@ -214,14 +206,8 @@ func (s Settings) withDefaults() Settings {
 	if s.PresentMultiplier <= 0 {
 		s.PresentMultiplier = defaults.PresentMultiplier
 	}
-	if s.ActivitySeconds < 0 {
-		s.ActivitySeconds = defaults.ActivitySeconds
-	}
-	if s.IdentityHoldSeconds < 0 {
-		s.IdentityHoldSeconds = defaults.IdentityHoldSeconds
-	}
-	if s.AppearanceThreshold <= 0 {
-		s.AppearanceThreshold = defaults.AppearanceThreshold
+	if s.ReidThreshold <= 0 {
+		s.ReidThreshold = defaults.ReidThreshold
 	}
 	// normalise the allowlist: positive, de-duplicated, stable order
 	if s.TrustMode == TrustModeAllowlist {
@@ -290,14 +276,8 @@ func (s Settings) Validate() error {
 	if normalized.TrustedGraceSeconds < 0 || normalized.TrustedGraceSeconds > 120 {
 		return errors.New("授信宽限期需在 0-120 秒之间")
 	}
-	if normalized.ActivitySeconds < 0 || normalized.ActivitySeconds > 3600 {
-		return errors.New("活动门控需在 0-3600 秒之间（0 表示关闭）")
-	}
-	if normalized.IdentityHoldSeconds < 0 || normalized.IdentityHoldSeconds > 3600 {
-		return errors.New("身份保持期需在 0-3600 秒之间（0 表示关闭）")
-	}
-	if normalized.AppearanceThreshold < 0 || normalized.AppearanceThreshold > 1 {
-		return errors.New("外观相似度阈值需在 0-1 之间")
+	if normalized.ReidThreshold <= 0 || normalized.ReidThreshold > 1 {
+		return errors.New("外貌相似度阈值需在 0-1 之间")
 	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
@@ -643,7 +623,9 @@ type Status struct {
 	LastError         string             `json:"last_error,omitempty"`
 	HasFrame          bool               `json:"has_frame"`
 	TrustedPresent    bool               `json:"trusted_present"`
-	UserActive        bool               `json:"user_active"`
+	SessionActive     bool               `json:"session_active"`
+	TrustedName       string             `json:"trusted_name,omitempty"`
+	ReidSimilarity    float64            `json:"reid_similarity,omitempty"`
 	Present           bool               `json:"present"`
 	Motion            float64            `json:"motion,omitempty"`
 	Persons           []engine.PersonBox `json:"persons,omitempty"`
@@ -692,7 +674,9 @@ func (m *Manager) Status() Status {
 	status.LastLockReason = instance.lastLockReason
 	status.LastWakeAt = formatTime(instance.lastWakeAt)
 	status.TrustedPresent = instance.verdict.TrustedPresent
-	status.UserActive = instance.verdict.UserActive
+	status.SessionActive = instance.verdict.SessionActive
+	status.TrustedName = instance.verdict.TrustedName
+	status.ReidSimilarity = instance.verdict.ReidSimilarity
 	status.Present = instance.verdict.Present
 	status.Motion = instance.verdict.Motion
 	status.Persons = instance.verdict.Persons
@@ -719,13 +703,10 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 		settings.PresentMultiplier)
 	settings.TrustedGraceSeconds = int(st.GetSettingFloat(ctx, SettingTrustedGrace,
 		float64(settings.TrustedGraceSeconds)))
-	settings.ActivitySeconds = int(st.GetSettingFloat(ctx, SettingActivitySeconds,
-		float64(settings.ActivitySeconds)))
-	settings.IdentityHoldSeconds = int(st.GetSettingFloat(ctx, SettingIdentityHoldSeconds,
-		float64(settings.IdentityHoldSeconds)))
 	settings.PersonDetection = st.GetSettingBool(ctx, SettingPersonDetection, settings.PersonDetection)
-	settings.AppearanceThreshold = st.GetSettingFloat(ctx, SettingAppearanceThreshold,
-		settings.AppearanceThreshold)
+	settings.PersonReid = st.GetSettingBool(ctx, SettingPersonReid, settings.PersonReid)
+	settings.ReidThreshold = st.GetSettingFloat(ctx, SettingReidThreshold,
+		settings.ReidThreshold)
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
@@ -745,24 +726,23 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
-		SettingEnabled:             settings.Enabled,
-		SettingSource:              settings.Source,
-		SettingLockAfter:           float64(settings.LockAfterSeconds),
-		SettingCooldown:            float64(settings.CooldownSeconds),
-		SettingTrigger:             settings.Trigger,
-		SettingTrustMode:           settings.TrustMode,
-		SettingRequireEyesOpen:     settings.RequireEyesOpen,
-		SettingEyesIdleSeconds:     float64(settings.EyesIdleSeconds),
-		SettingEyesConfirmSeconds:  float64(settings.EyesConfirmSeconds),
-		SettingPresentMultiplier:   settings.PresentMultiplier,
-		SettingTrustedGrace:        float64(settings.TrustedGraceSeconds),
-		SettingActivitySeconds:     float64(settings.ActivitySeconds),
-		SettingIdentityHoldSeconds: float64(settings.IdentityHoldSeconds),
-		SettingPersonDetection:     settings.PersonDetection,
-		SettingAppearanceThreshold: settings.AppearanceThreshold,
-		SettingWakeOnTrusted:       settings.WakeOnTrusted,
-		SettingWakeDelay:           float64(settings.WakeDelaySeconds),
-		SettingWakeCooldown:        float64(settings.WakeCooldownSeconds),
+		SettingEnabled:            settings.Enabled,
+		SettingSource:             settings.Source,
+		SettingLockAfter:          float64(settings.LockAfterSeconds),
+		SettingCooldown:           float64(settings.CooldownSeconds),
+		SettingTrigger:            settings.Trigger,
+		SettingTrustMode:          settings.TrustMode,
+		SettingRequireEyesOpen:    settings.RequireEyesOpen,
+		SettingEyesIdleSeconds:    float64(settings.EyesIdleSeconds),
+		SettingEyesConfirmSeconds: float64(settings.EyesConfirmSeconds),
+		SettingPresentMultiplier:  settings.PresentMultiplier,
+		SettingTrustedGrace:       float64(settings.TrustedGraceSeconds),
+		SettingPersonDetection:    settings.PersonDetection,
+		SettingPersonReid:         settings.PersonReid,
+		SettingReidThreshold:      settings.ReidThreshold,
+		SettingWakeOnTrusted:      settings.WakeOnTrusted,
+		SettingWakeDelay:          float64(settings.WakeDelaySeconds),
+		SettingWakeCooldown:       float64(settings.WakeCooldownSeconds),
 		// JSON round-trips through []any, so store the ids as a plain list
 		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})

@@ -70,10 +70,9 @@ type guardConfigurationPayload struct {
 	WakeCooldown        *int     `json:"wake_cooldown_seconds"`
 	PresentMultiplier   *float64 `json:"present_multiplier"`
 	TrustedGraceSeconds *int     `json:"trusted_grace_seconds"`
-	ActivitySeconds     *int     `json:"activity_seconds"`
-	IdentityHoldSeconds *int     `json:"identity_hold_seconds"`
 	PersonDetection     *bool    `json:"person_detection"`
-	AppearanceThreshold *float64 `json:"appearance_threshold"`
+	PersonReid          *bool    `json:"person_reid"`
+	ReidThreshold       *float64 `json:"reid_threshold"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -147,17 +146,14 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	if body.TrustedGraceSeconds != nil {
 		settings.TrustedGraceSeconds = *body.TrustedGraceSeconds
 	}
-	if body.ActivitySeconds != nil {
-		settings.ActivitySeconds = *body.ActivitySeconds
-	}
-	if body.IdentityHoldSeconds != nil {
-		settings.IdentityHoldSeconds = *body.IdentityHoldSeconds
-	}
 	if body.PersonDetection != nil {
 		settings.PersonDetection = *body.PersonDetection
 	}
-	if body.AppearanceThreshold != nil {
-		settings.AppearanceThreshold = *body.AppearanceThreshold
+	if body.PersonReid != nil {
+		settings.PersonReid = *body.PersonReid
+	}
+	if body.ReidThreshold != nil {
+		settings.ReidThreshold = *body.ReidThreshold
 	}
 	// validate explicitly provided values before normalization: silently
 	// replacing an out-of-range value with a default would hide admin typos
@@ -247,10 +243,9 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"eyes_confirm_seconds", settings.EyesConfirmSeconds,
 		"present_multiplier", settings.PresentMultiplier,
 		"trusted_grace_seconds", settings.TrustedGraceSeconds,
-		"activity_seconds", settings.ActivitySeconds,
-		"identity_hold_seconds", settings.IdentityHoldSeconds,
 		"person_detection", settings.PersonDetection,
-		"appearance_threshold", settings.AppearanceThreshold)
+		"person_reid", settings.PersonReid,
+		"reid_threshold", settings.ReidThreshold)
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 
