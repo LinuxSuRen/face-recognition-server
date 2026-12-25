@@ -27,6 +27,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
 	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
+	"github.com/LinuxSuRen/face-recognition-server/internal/secureweb"
 	"github.com/LinuxSuRen/face-recognition-server/internal/service"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
@@ -120,9 +121,11 @@ func main() {
 		}
 	}
 
+	secure := secureweb.New(cfg.DBPath+".https", logger)
 	server := &http.Server{
 		Addr: cfg.Addr,
 		Handler: api.NewRouter(api.Deps{
+			HTTPS:       secure,
 			Config:      cfg,
 			Logger:      logger,
 			Store:       faceStore,
@@ -143,6 +146,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := secure.Start(ctx, cfg.Addr, server.Handler); err != nil {
+		logger.Warn("[server] HTTPS not active; HTTP recovery available", "error", err)
+	} else if status := secure.Status(); status.Active {
+		logger.Info("[server] HTTPS listening", "port", status.Port, "keep_http", status.KeepHTTP)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("[server] listening", "addr", listener.Addr().String())
@@ -160,6 +168,9 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if err := secure.Close(shutdownCtx); err != nil {
+		logger.Warn("[server] HTTPS shutdown failed", "error", err)
+	}
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Error("[server] graceful shutdown failed", "error", err)
 	}

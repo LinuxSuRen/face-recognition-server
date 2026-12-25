@@ -14,6 +14,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/httpui"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
+	"github.com/LinuxSuRen/face-recognition-server/internal/secureweb"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -21,6 +22,7 @@ import (
 // (CGO-free build or missing models): the server keeps serving the UI and
 // reports the engine as unavailable on /healthz and inference endpoints.
 type Deps struct {
+	HTTPS  *secureweb.Manager
 	Config config.Config
 	Logger *slog.Logger
 	Store  *store.Store
@@ -72,7 +74,7 @@ func NewRouter(deps Deps) http.Handler {
 	authService := &auth.Service{Store: deps.Store}
 	if deps.SessionUser == nil {
 		deps.SessionUser = func(r *http.Request) *store.User {
-			cookie, err := r.Cookie(auth.SessionCookie)
+			cookie, err := r.Cookie(sessionName(r))
 			if err != nil {
 				return nil
 			}
@@ -95,8 +97,9 @@ func NewRouter(deps Deps) http.Handler {
 	registerRTSPRoutes(mux, deps.RTSP, faces)
 	registerGuardRoutes(mux, deps)
 	registerAuthRoutes(mux, deps)
+	registerHTTPS(mux, deps)
 	mux.HandleFunc("/", spaHandler(deps))
-	return sessionAuth(deps, mux)
+	return httpsGate(deps.HTTPS, sessionAuth(deps, mux))
 }
 
 // sessionAuth wraps the mux: management endpoints under /api/v1 require a
@@ -145,6 +148,7 @@ func isAdminOnlyPath(path string) bool {
 		strings.HasPrefix(path, "/api/v1/settings") ||
 		strings.HasPrefix(path, "/api/v1/guard") ||
 		strings.HasPrefix(path, "/api/v1/camera/") ||
+		strings.HasPrefix(path, "/api/v1/https/") ||
 		strings.HasPrefix(path, "/api/v1/login-events")
 }
 
