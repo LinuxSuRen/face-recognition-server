@@ -153,6 +153,10 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		settings.PersonReid = *body.PersonReid
 	}
 	if body.ReidThreshold != nil {
+		if *body.ReidThreshold <= 0 || *body.ReidThreshold > 1 {
+			writeError(w, http.StatusUnprocessableEntity, "外貌相似度阈值必须大于 0 且不超过 1")
+			return
+		}
 		settings.ReidThreshold = *body.ReidThreshold
 	}
 	// validate explicitly provided values before normalization: silently
@@ -272,8 +276,14 @@ func (api *guardAPI) lock(w http.ResponseWriter, r *http.Request) {
 }
 
 // frame serves the newest camera frame for the aim/debug preview.
-func (api *guardAPI) frame(w http.ResponseWriter, _ *http.Request) {
-	frame, ok := api.manager.LatestFrame()
+func (api *guardAPI) frame(w http.ResponseWriter, req *http.Request) {
+	var frame []byte
+	var ok bool
+	if query := req.URL.Query(); query.Has("analysis_id") {
+		frame, ok = api.manager.AnalyzedFrame(query.Get("analysis_id"))
+	} else {
+		frame, ok = api.manager.LatestFrame()
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "暂无摄像头画面")
 		return

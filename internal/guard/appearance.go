@@ -1,67 +1,35 @@
 package guard
 
-import "github.com/LinuxSuRen/face-recognition-server/internal/engine"
+import (
+	"math"
 
-// appearanceRect is an axis-aligned sampling rectangle.
-type appearanceRect struct {
-	x1, y1, x2, y2 int
-}
+	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+)
 
-// torsoFromFace derives the chest/torso window under a face box, used as the
-// re-identification crop when no whole-body box contains the face.
-func torsoFromFace(face engine.Face, width, height int) appearanceRect {
-	box := face.BBoxXYXY
-	w := float64(box[2] - box[0])
-	h := float64(box[3] - box[1])
-	cx := float64(box[0]+box[2]) / 2
-	top := float64(box[3])
-	tw := w * 1.8
-	th := h * 2.2
-	return clampRect(appearanceRect{
-		x1: int(cx - tw/2),
-		y1: int(top),
-		x2: int(cx + tw/2),
-		y2: int(top + th),
-	}, width, height)
-}
-
-func clampRect(r appearanceRect, width, height int) appearanceRect {
-	if r.x1 < 0 {
-		r.x1 = 0
+// associatedPerson requires a one-to-one association in both directions.
+// In particular don't guess at a torso crop when two people overlap.
+func associatedPerson(faces []FaceInfo, faceIndex int, persons []engine.PersonBox) int {
+	contains := func(box engine.PersonBox, face FaceInfo) bool {
+		x, y := (face.BBox[0]+face.BBox[2])/2, (face.BBox[1]+face.BBox[3])/2
+		b := box.BBoxXYXY
+		return b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]
 	}
-	if r.y1 < 0 {
-		r.y1 = 0
-	}
-	if r.x2 > width {
-		r.x2 = width
-	}
-	if r.y2 > height {
-		r.y2 = height
-	}
-	return r
-}
-
-// personBoxFromRect converts a sampling rectangle into a whole-body box for
-// the re-identification embedder.
-func personBoxFromRect(r appearanceRect) engine.PersonBox {
-	return engine.PersonBox{BBoxXYXY: [4]float32{
-		float32(r.x1), float32(r.y1), float32(r.x2), float32(r.y2),
-	}}
-}
-
-// personBoxFromFace returns the whole-body box that contains the face centre;
-// when none does, it falls back to the torso window under the face so a
-// face-only frame can still seed the re-identification appearance.
-func personBoxFromFace(face engine.Face, persons []engine.PersonBox, width, height int) engine.PersonBox {
-	cx := (face.BBoxXYXY[0] + face.BBoxXYXY[2]) / 2
-	cy := (face.BBoxXYXY[1] + face.BBoxXYXY[3]) / 2
-	for _, person := range persons {
-		if cx >= person.BBoxXYXY[0] && cx <= person.BBoxXYXY[2] &&
-			cy >= person.BBoxXYXY[1] && cy <= person.BBoxXYXY[3] {
-			return person
+	found := -1
+	for i, box := range persons {
+		if !contains(box, faces[faceIndex]) {
+			continue
 		}
+		if found >= 0 {
+			return -1
+		}
+		for j, face := range faces {
+			if j != faceIndex && contains(box, face) {
+				return -1
+			}
+		}
+		found = i
 	}
-	return personBoxFromRect(torsoFromFace(face, width, height))
+	return found
 }
 
 // cosineSimilarity is the dot product of two L2-normalized embeddings.
@@ -73,5 +41,28 @@ func cosineSimilarity(a, b []float32) float64 {
 	for i := range a {
 		dot += float64(a[i]) * float64(b[i])
 	}
-	return dot
+	return math.Max(-1, math.Min(1, dot))
+}
+
+const galleryLimit = 24
+
+type gallery [][]float32
+
+func (g gallery) best(embedding []float32) float64 {
+	best := -1.0
+	for _, sample := range g {
+		best = math.Max(best, cosineSimilarity(sample, embedding))
+	}
+	return best
+}
+
+func (g *gallery) add(embedding []float32) {
+	if g.best(embedding) >= 0.98 {
+		return
+	}
+	if len(*g) == galleryLimit {
+		copy(*g, (*g)[1:])
+		*g = (*g)[:galleryLimit-1]
+	}
+	*g = append(*g, append([]float32(nil), embedding...))
 }

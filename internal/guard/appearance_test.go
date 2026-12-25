@@ -6,50 +6,38 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 )
 
-// bodyImage draws a face (skin tone) above a torso of the given colour, so
-// the face-derived torso window and the whole-body box both land on the torso.
-func bodyImage(torso [3]uint8) *engine.Image {
-	img := engine.NewImage(240, 320)
-	for y := 0; y < 320; y++ {
-		for x := 0; x < 240; x++ {
-			img.Set(x, y, 60, 60, 60)
-		}
-	}
-	for y := 20; y <= 90; y++ { // face
-		for x := 80; x <= 160; x++ {
-			img.Set(x, y, 200, 150, 120)
-		}
-	}
-	for y := 95; y <= 280; y++ { // torso
-		for x := 50; x <= 190; x++ {
-			img.Set(x, y, torso[0], torso[1], torso[2])
-		}
-	}
-	return img
-}
-
-func TestTorsoRectClampsToImage(t *testing.T) {
-	face := engine.Face{BBoxXYXY: [4]float32{0, 0, 20, 20}}
-	r := torsoFromFace(face, 200, 200)
-	if r.x1 < 0 || r.y1 < 0 || r.x2 > 200 || r.y2 > 200 {
-		t.Fatalf("torso rect must clamp to image: %+v", r)
-	}
-}
-
-func TestPersonBoxFromFaceUsesContainingBody(t *testing.T) {
-	face := engine.Face{BBoxXYXY: [4]float32{80, 20, 160, 90}}
+func TestAssociatedPersonRequiresOneToOneMatch(t *testing.T) {
+	face := FaceInfo{BBox: [4]float32{80, 20, 160, 90}}
 	body := engine.PersonBox{BBoxXYXY: [4]float32{50, 10, 200, 300}}
-	got := personBoxFromFace(face, []engine.PersonBox{body}, 240, 320)
-	if got != body {
-		t.Fatalf("a body containing the face centre must be preferred: %+v", got)
+	other := engine.PersonBox{BBoxXYXY: [4]float32{200, 10, 230, 300}}
+	for _, tc := range []struct {
+		faces   []FaceInfo
+		persons []engine.PersonBox
+		want    int
+	}{
+		{[]FaceInfo{face}, []engine.PersonBox{other, body}, 1},
+		{[]FaceInfo{face}, []engine.PersonBox{other}, -1},
+		{[]FaceInfo{face}, nil, -1},
+		{[]FaceInfo{face}, []engine.PersonBox{body, body}, -1},
+		{[]FaceInfo{face, face}, []engine.PersonBox{body}, -1},
+	} {
+		if got := associatedPerson(tc.faces, 0, tc.persons); got != tc.want {
+			t.Fatalf("association: got %d, want %d", got, tc.want)
+		}
 	}
 }
 
-func TestPersonBoxFromFaceFallsBackToTorso(t *testing.T) {
-	face := engine.Face{BBoxXYXY: [4]float32{80, 20, 160, 90}}
-	got := personBoxFromFace(face, nil, 240, 320)
-	if got.BBoxXYXY[2]-got.BBoxXYXY[0] <= 0 || got.BBoxXYXY[3]-got.BBoxXYXY[1] <= 0 {
-		t.Fatalf("face-only fallback must yield a non-empty torso box: %+v", got)
+func TestGalleryBoundsAndClonesDistinctSamples(t *testing.T) {
+	var g gallery
+	for i := 0; i <= galleryLimit; i++ {
+		emb := make([]float32, galleryLimit+1)
+		emb[i] = 1
+		g.add(emb)
+		g.add(emb)
+		emb[i] = 0
+	}
+	if len(g) != galleryLimit || g[0][1] != 1 || g[galleryLimit-1][galleryLimit] != 1 {
+		t.Fatal("gallery must keep distinct owned samples, newest 24 only")
 	}
 }
 

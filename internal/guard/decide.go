@@ -8,6 +8,7 @@ import (
 
 // Verdict is the analysis of one camera frame.
 type Verdict struct {
+	SessionInfo
 	// Faces lists every detected face, largest first.
 	Faces []FaceInfo `json:"faces"`
 	// Known counts enrolled faces (trusted people).
@@ -34,8 +35,8 @@ type Verdict struct {
 	// TrustedName is the enrolled name of the trusted person in the session.
 	TrustedName string `json:"trusted_name,omitempty"`
 	// ReidSimilarity is the best body appearance match against the session's
-	// recorded appearance (diagnostics; -1 when no body matched).
-	ReidSimilarity float64 `json:"reid_similarity,omitempty"`
+	// recorded appearance. nil means no comparison took place.
+	ReidSimilarity *float64 `json:"reid_similarity"`
 }
 
 // FaceInfo is the display projection of one analyzed face.
@@ -69,6 +70,7 @@ func (v Verdict) BestUnknownSimilarity() float64 {
 // tracker accumulates how long the trigger condition has been observed and
 // enforces the cooldown between locks.
 type tracker struct {
+	sessionTiming bool
 	// streakSince is when the current trigger streak started.
 	streakSince time.Time
 	// cooldownUntil suppresses repeated locks while the trigger persists.
@@ -90,6 +92,7 @@ type dwellOptions struct {
 
 // decision is the outcome of one verdict.
 type decision struct {
+	Deadline time.Time
 	// Lock requests a lock now.
 	Lock bool
 	// Armed reports that the trigger condition is being timed (or cooling down).
@@ -110,10 +113,7 @@ func triggered(trigger string, v Verdict) bool {
 	case TriggerNoFace:
 		return len(v.Faces) == 0
 	case TriggerNoKnownFace:
-		// "no trusted person in view": a recognised face keeps the guard off,
-		// and so does the fused trusted-presence signal (active keyboard/mouse
-		// or an identity hold with a matching appearance while the face is
-		// briefly out of view — e.g. the owner looked down).
+		// A matched body can maintain, but never establish, trust.
 		return v.Known == 0 && !v.TrustedPresent
 	default: // TriggerUnknownFace
 		return v.Known == 0 && v.Unknown > 0
@@ -138,6 +138,16 @@ func (t *tracker) observe(v Verdict, now time.Time, lockAfter, cooldown time.Dur
 // used by the manager; the plain observe keeps the historical behaviour for
 // the trigger modes that do not depend on presence.
 func (t *tracker) observeWithDwell(v Verdict, now time.Time, lockAfter, cooldown time.Duration, trigger string, opts dwellOptions) decision {
+	if !v.SessionMode || trigger != TriggerNoKnownFace {
+		t.sessionTiming = false
+	} else if v.SessionActive || v.ReidReason == "expired" {
+		t.sessionTiming = true
+	}
+	if t.sessionTiming {
+		// Missing frames already have a confirmation window. Never stack
+		// motion or face grace on top of that window.
+		opts = dwellOptions{}
+	}
 	if v.Known > 0 {
 		t.lastTrusted = now
 	}
@@ -161,16 +171,15 @@ func (t *tracker) observeWithDwell(v Verdict, now time.Time, lockAfter, cooldown
 			required = time.Duration(float64(lockAfter) * opts.PresentMultiplier)
 		}
 	}
-	if now.Sub(t.streakSince) < required {
-		return decision{Armed: true}
+	deadline := t.streakSince.Add(required)
+	if opts.TrustedGrace > 0 && !t.lastTrusted.IsZero() && t.lastTrusted.Add(opts.TrustedGrace).After(deadline) {
+		deadline = t.lastTrusted.Add(opts.TrustedGrace)
 	}
-	if opts.TrustedGrace > 0 && !t.lastTrusted.IsZero() && now.Sub(t.lastTrusted) < opts.TrustedGrace {
-		// the head turn is still within the grace period after the trusted
-		// face: keep waiting even if the extended delay already elapsed
-		return decision{Armed: true}
+	if t.cooldownUntil.After(deadline) {
+		deadline = t.cooldownUntil
 	}
-	if now.Before(t.cooldownUntil) {
-		return decision{Armed: true}
+	if now.Before(deadline) {
+		return decision{Armed: true, Deadline: deadline}
 	}
 	t.streakSince = time.Time{}
 	t.cooldownUntil = now.Add(cooldown)

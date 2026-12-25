@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -455,6 +456,11 @@ func (m *Manager) Configure(settings Settings) error {
 	previous := m.settings
 	m.settings = normalized
 	running := m.run != nil
+	if running && !reflect.DeepEqual(previous, normalized) {
+		m.run.mu.Lock()
+		m.run.invalidate(m.now(), "配置变更，等待重新确认身份")
+		m.run.mu.Unlock()
+	}
 	m.mu.Unlock()
 
 	if !normalized.Enabled {
@@ -489,6 +495,7 @@ func (m *Manager) Start() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	instance := &run{
+		epoch:   nextEpoch.Add(1),
 		manager: m,
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -543,6 +550,7 @@ func (m *Manager) ManualLock(ctx context.Context) error {
 		now := m.now()
 		instance.mu.Lock()
 		instance.lastLockAt = now
+		instance.endTrust(now, "手动锁屏，会话结束")
 		instance.lastLockReason = reason
 		instance.wokenSinceLock = false
 		instance.lastLockProbeAt = now
@@ -602,6 +610,8 @@ func (m *Manager) LatestFrame() ([]byte, bool) {
 
 // Status is the UI projection of the guard state.
 type Status struct {
+	SessionInfo
+	Diagnostics
 	Settings
 	Running           bool               `json:"running"`
 	Ready             bool               `json:"ready"`
@@ -624,11 +634,11 @@ type Status struct {
 	HasFrame          bool               `json:"has_frame"`
 	TrustedPresent    bool               `json:"trusted_present"`
 	SessionActive     bool               `json:"session_active"`
-	TrustedName       string             `json:"trusted_name,omitempty"`
-	ReidSimilarity    float64            `json:"reid_similarity,omitempty"`
+	TrustedName       string             `json:"trusted_name"`
+	ReidSimilarity    *float64           `json:"reid_similarity"`
 	Present           bool               `json:"present"`
 	Motion            float64            `json:"motion,omitempty"`
-	Persons           []engine.PersonBox `json:"persons,omitempty"`
+	Persons           []engine.PersonBox `json:"persons"`
 }
 
 // Status returns a consistent snapshot.
@@ -657,6 +667,10 @@ func (m *Manager) Status() Status {
 	instance.mu.Lock()
 	defer instance.mu.Unlock()
 	status.Running = true
+	status.SessionInfo = instance.verdict.SessionInfo
+	status.Diagnostics = instance.diagnostics
+	status.Timeline = append([]transition{}, instance.diagnostics.Timeline...)
+	status.History = append([]scoreSample{}, instance.diagnostics.History...)
 	status.HasFrame = instance.latestJPEG != nil
 	status.Ready = status.HasFrame && !instance.lastAnalysisAt.IsZero()
 	status.Detail = instance.detail
@@ -792,6 +806,10 @@ type run struct {
 	latestJPEG     []byte
 	seq            uint64
 	analyzedSeq    uint64
+	epoch          uint64
+	analysis       analysisContext // owned by analysisLoop
+	diagnostics    Diagnostics
+	previews       [4]analyzedFrame
 	verdict        Verdict
 	armed          bool
 	lastFrameAt    time.Time
@@ -895,6 +913,10 @@ func (r *run) readerLoop(ctx context.Context) {
 			return
 		}
 		detail := "摄像头取流中断，正在重连"
+		r.mu.Lock()
+		r.latestJPEG = nil
+		r.invalidate(r.manager.now(), detail)
+		r.mu.Unlock()
 		if tail := strings.TrimSpace(source.StderrTail()); tail != "" {
 			detail += "：" + firstLine(tail)
 		}
@@ -920,6 +942,7 @@ func (m *Manager) newSourceFactoryChecked() (SourceFactory, error) {
 
 // analysisLoop analyzes the newest frame at a fixed pace.
 func (r *run) analysisLoop(ctx context.Context) {
+	defer r.analysis.clear()
 	ticker := time.NewTicker(r.manager.analysisEvery)
 	defer ticker.Stop()
 	for {
@@ -941,7 +964,15 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	frame := r.latestJPEG
 	seq := r.seq
+	epoch := r.epoch
 	r.mu.Unlock()
+	if r.analysis.epoch != epoch {
+		r.analysis.clear()
+		r.analysis.epoch = epoch
+	}
+	now := r.manager.now()
+	r.analysis.at = now
+	ctx = context.WithValue(ctx, analysisKey{}, &r.analysis)
 
 	img, err := engine.DecodeImage(frame)
 	if err != nil {
@@ -954,7 +985,11 @@ func (r *run) analyzeOnce(ctx context.Context) {
 		return
 	}
 	settings := r.manager.Settings()
-	now := r.manager.now()
+	r.mu.Lock()
+	if ctx.Err() != nil || epoch != r.epoch {
+		r.mu.Unlock()
+		return
+	}
 	result := r.tracker.observeWithDwell(verdict, now,
 		settings.lockAfter(), settings.cooldown(), settings.Trigger,
 		dwellOptions{
@@ -962,9 +997,9 @@ func (r *run) analyzeOnce(ctx context.Context) {
 			TrustedGrace:      settings.trustedGrace(),
 		})
 
-	r.mu.Lock()
 	r.analyzedSeq = seq
 	r.verdict = verdict
+	r.publish(now, frame, img.Width, img.Height, result)
 	r.lastAnalysisAt = now
 	r.armed = result.Armed
 	r.streakSince = r.tracker.streakSince
@@ -979,6 +1014,10 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 
 	if locked, known := r.manager.locker.Locked(ctx); known && locked {
+		r.mu.Lock()
+		r.endTrust(now, "屏幕已锁定，会话结束")
+		r.mu.Unlock()
+		r.analysis.clear()
 		r.setDetail("屏幕已锁定，跳过本次锁屏")
 		return
 	}
@@ -994,6 +1033,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	r.mu.Lock()
 	r.lastLockAt = now
+	r.endTrust(now, "锁屏成功，会话结束")
 	r.lastLockReason = settings.Trigger
 	r.detail = triggerDetail(settings.Trigger)
 	// a fresh lock starts a new wake episode; the guard knows the screen is
@@ -1003,6 +1043,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	r.lockedState = true
 	r.lockedKnown = true
 	r.mu.Unlock()
+	r.analysis.clear()
 	r.manager.record(Event{
 		Kind: "lock", Reason: settings.Trigger,
 		KnownCount: verdict.Known, UnknownCount: verdict.Unknown,
