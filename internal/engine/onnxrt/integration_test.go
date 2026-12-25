@@ -3,6 +3,7 @@
 package onnxrt
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -265,6 +266,42 @@ func TestIntegrationPersonReid(t *testing.T) {
 	if dist := cosineSimilarity(embedding, bgEmbedding); dist > 0.85 {
 		t.Fatalf("person and background embeddings too close: cosine=%f", dist)
 	}
+
+	// Alternate distinct crops so a racing overwrite of row zero is observable.
+	t.Run("concurrent crops", func(t *testing.T) {
+		for i := range 4 {
+			t.Run("embed", func(t *testing.T) {
+				t.Parallel()
+				box, want := person, embedding
+				if i%2 == 1 {
+					box, want = bg, bgEmbedding
+				}
+				got, err := reidProvider.EmbedPerson(img, box)
+				if err != nil || !(cosineSimilarity(got, want) >= 0.9999) {
+					t.Fatalf("concurrent embedding: cosine=%f err=%v", cosineSimilarity(got, want), err)
+				}
+			})
+		}
+	})
+	t.Run("close during inference", func(t *testing.T) {
+		// The engine's deferred Close also exercises repeated ReID cleanup.
+		r := faceEngine.(*ortEngine).reid
+		done := make(chan error, 1)
+		go func() { done <- r.close() }()
+		got, err := reidProvider.EmbedPerson(img, person)
+		if closeErr := <-done; closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if !errors.Is(err, engine.ErrEngineUnavailable) && (err != nil || !(cosineSimilarity(got, embedding) >= 0.9999)) {
+			t.Fatalf("unexpected result during close: cosine=%f err=%v", cosineSimilarity(got, embedding), err)
+		}
+		if reidProvider.PersonReidSupported() {
+			t.Fatal("closed provider still reports ReID support")
+		}
+		if _, err := reidProvider.EmbedPerson(img, person); !errors.Is(err, engine.ErrEngineUnavailable) {
+			t.Fatalf("embedding after close: %v", err)
+		}
+	})
 }
 
 // cosineSimilarity is the dot product of two L2-normalized vectors.

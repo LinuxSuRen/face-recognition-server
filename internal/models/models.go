@@ -51,7 +51,7 @@ const personDetectorURL = "https://github.com/opencv/opencv_zoo/raw/main/models/
 // personReidURL points at the Apache-2.0 licensed ViT-Tiny person re-identification
 // ONNX (commercial-safe training data). Input [8,3,256,128] RGB ImageNet-normalized,
 // output [8,512] L2-normalized embeddings.
-const personReidURL = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/main/onnx/model.onnx"
+const personReidURL = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/a8b6bfced2ddd201134ef5b5ce43e74eac997dec/onnx/model.onnx"
 
 // downloadAttempts bounds retries per artifact; GitHub raw occasionally drops
 // long transfers on flaky links.

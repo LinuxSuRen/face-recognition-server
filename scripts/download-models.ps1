@@ -24,7 +24,7 @@ $models = @(
         Name = "object_detection_yolox_2022nov.onnx"
     },
     @{
-        Url = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/main/onnx/model.onnx"
+        Url = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/a8b6bfced2ddd201134ef5b5ce43e74eac997dec/onnx/model.onnx"
         Name = "person_reid_vit_tiny.onnx"
     }
 )

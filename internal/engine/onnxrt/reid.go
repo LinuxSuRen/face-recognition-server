@@ -33,26 +33,30 @@ type personReid struct {
 	input *ort.Tensor[float32]
 }
 
+func reidTensorMatches(info []ort.InputOutputInfo, shape ort.Shape) bool {
+	return len(info) == 1 && info[0].OrtValueType == ort.ONNXTypeTensor &&
+		info[0].DataType == ort.TensorElementDataTypeFloat && info[0].Dimensions.Equals(shape)
+}
+
 func loadPersonReid(path string) (*personReid, error) {
 	inputs, outputs, err := ort.GetInputOutputInfo(path)
 	if err != nil {
 		return nil, fmt.Errorf("inspecting person reid %s: %w", path, err)
 	}
-	if len(inputs) == 0 || len(outputs) == 0 {
-		return nil, fmt.Errorf("person reid %s exposes no input/output", path)
+	inputShape := ort.NewShape(reidBatch, reidChannels, reidInputHeight, reidInputWidth)
+	if !reidTensorMatches(inputs, inputShape) {
+		return nil, fmt.Errorf("person reid %s requires one float32 input %v, got %v", path, inputShape, inputs)
 	}
-	dims := inputs[0].Dimensions
-	if len(dims) != 4 || dims[1] != reidChannels || dims[2] != reidInputHeight || dims[3] != reidInputWidth {
-		return nil, fmt.Errorf("person reid %s has unexpected input %v", path, dims)
+	outputShape := ort.NewShape(reidBatch, reidEmbedDim)
+	if !reidTensorMatches(outputs, outputShape) {
+		return nil, fmt.Errorf("person reid %s requires one float32 output %v, got %v", path, outputShape, outputs)
 	}
 	session, err := ort.NewDynamicAdvancedSession(path,
 		[]string{inputs[0].Name}, []string{outputs[0].Name}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("loading person reid %s: %w", path, err)
 	}
-	tensor, err := ort.NewTensor[float32](
-		ort.NewShape(reidBatch, reidChannels, reidInputHeight, reidInputWidth),
-		make([]float32, reidBatch*reidChannels*reidInputHeight*reidInputWidth))
+	tensor, err := ort.NewEmptyTensor[float32](inputShape)
 	if err != nil {
 		session.Destroy()
 		return nil, fmt.Errorf("creating person reid input tensor: %w", err)
@@ -68,7 +72,9 @@ func (r *personReid) close() error {
 		r.input = nil
 	}
 	if r.onnx != nil {
-		return r.onnx.Destroy()
+		err := r.onnx.Destroy()
+		r.onnx = nil
+		return err
 	}
 	return nil
 }
@@ -76,18 +82,18 @@ func (r *personReid) close() error {
 // embed returns the 512-dimensional L2-normalized appearance embedding of the
 // crop, or nil if the box is degenerate (the caller treats nil as "unknown").
 func (r *personReid) embed(img *engine.Image, box engine.PersonBox) ([]float32, error) {
-	row := r.input.GetData()[:reidChannels*reidInputHeight*reidInputWidth]
-	for i := range row {
-		row[i] = 0
+	// The input is shared with every caller and destroyed by close.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.input == nil || r.onnx == nil {
+		return nil, engine.ErrEngineUnavailable
 	}
+	row := r.input.GetData()[:reidChannels*reidInputHeight*reidInputWidth]
 	if !fillReidCrop(row, img, box) {
 		return nil, nil
 	}
-	r.mu.Lock()
 	outputs := []ort.Value{nil}
-	err := r.onnx.Run([]ort.Value{r.input}, outputs)
-	r.mu.Unlock()
-	if err != nil {
+	if err := r.onnx.Run([]ort.Value{r.input}, outputs); err != nil {
 		return nil, fmt.Errorf("running person reid: %w", err)
 	}
 	output := outputs[0]
@@ -97,8 +103,8 @@ func (r *personReid) embed(img *engine.Image, box engine.PersonBox) ([]float32, 
 		return nil, fmt.Errorf("unexpected person reid output type %T", output)
 	}
 	data := tensor.GetData()
-	if len(data) < reidEmbedDim {
-		return nil, fmt.Errorf("person reid output too short: %d", len(data))
+	if len(data) != reidBatch*reidEmbedDim {
+		return nil, fmt.Errorf("unexpected person reid output length: %d", len(data))
 	}
 	return append([]float32(nil), data[:reidEmbedDim]...), nil
 }

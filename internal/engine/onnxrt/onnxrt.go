@@ -321,7 +321,12 @@ func (e *ortEngine) DetectPersons(img *engine.Image) ([]engine.PersonBox, error)
 
 // PersonReidSupported reports whether the re-identification model is loaded.
 func (e *ortEngine) PersonReidSupported() bool {
-	return e.reid != nil
+	if e.reid == nil {
+		return false
+	}
+	e.reid.mu.Lock()
+	defer e.reid.mu.Unlock()
+	return e.reid.onnx != nil
 }
 
 // EmbedPerson returns the appearance embedding of a whole-body crop.
