@@ -17,6 +17,7 @@ type personSession struct {
 	lostSince    time.Time
 	lowLastFrame bool
 	gallery      gallery
+	region       *trustedRegion
 }
 
 func (s *personSession) authorized(index []recognizer.Template) bool {
@@ -55,6 +56,9 @@ func (a *FaceAnalyzer) updateSession(v *Verdict, img *engine.Image, now time.Tim
 	if v.TrustedPresent && identity.EmployeeID != s.id {
 		*s = personSession{id: identity.EmployeeID, name: identity.Name, since: now}
 	}
+	// Only a clean detector miss may reuse the last confirmed position.
+	previous := s.region
+	s.region = nil
 	switch {
 	case matchedTrusted && !v.TrustedPresent:
 		v.ReidReason = "eyes_closed"
@@ -68,11 +72,23 @@ func (a *FaceAnalyzer) updateSession(v *Verdict, img *engine.Image, now time.Tim
 		i := associatedPerson(v.Faces, faceIndex, v.Persons)
 		if i < 0 {
 			v.ReidReason = "face_only"
+			// The detector can lose the shoulders a frame before the face.
+			// Keep the anchor only while that face is still inside it.
+			if previous != nil && len(v.Persons) == 0 && img.Width == previous.width && img.Height == previous.height &&
+				associatedPerson(v.Faces, faceIndex, []engine.PersonBox{previous.box}) == 0 {
+				s.region = previous
+			}
 		} else {
 			s.compare(a.reidProvider, img, v, i, settings.ReidThreshold)
 		}
 	case len(v.Persons) == 0:
 		v.ReidReason = "missing"
+		if previous != nil && len(v.Faces) == 0 && len(s.gallery) > 0 {
+			previous.check(a.reidProvider, img, v, now, settings, s.gallery)
+			if v.ReidReason == "region_match" || v.ReidReason == "region_static" {
+				s.region = previous
+			}
+		}
 	case len(s.gallery) == 0:
 		v.ReidReason = "no_session"
 	default:
@@ -99,6 +115,7 @@ func (a *FaceAnalyzer) updateSession(v *Verdict, img *engine.Image, now time.Tim
 // face-confirmed, unambiguous crop may become a new sample after scoring.
 func (s *personSession) compare(provider engine.PersonReidProvider, img *engine.Image, v *Verdict, owner int, high float64) {
 	var sample []float32
+	var bestEmbedding []float32
 	best := -1
 	failed := false
 	for i, box := range v.Persons {
@@ -120,6 +137,7 @@ func (s *personSession) compare(provider engine.PersonReidProvider, img *engine.
 		v.ReidScores[i] = &score
 		if best == -1 || score > *v.ReidScores[best] {
 			best = i
+			bestEmbedding = emb
 		}
 	}
 	if owner >= 0 {
@@ -135,6 +153,7 @@ func (s *personSession) compare(provider engine.PersonReidProvider, img *engine.
 		}
 		if sample != nil {
 			s.gallery.add(sample)
+			s.region = newTrustedRegion(img, v.Persons[owner], sample)
 		}
 		return
 	}
@@ -146,6 +165,7 @@ func (s *personSession) compare(provider engine.PersonReidProvider, img *engine.
 		v.ReidReason = "match"
 		v.TrustedPresent = true
 		v.MatchedPerson = &best
+		s.region = newTrustedRegion(img, v.Persons[best], bestEmbedding)
 	case failed:
 		v.ReidReason = "inference_error"
 	case s.lowLastFrame && *v.ReidSimilarity < v.ReidLowThreshold:

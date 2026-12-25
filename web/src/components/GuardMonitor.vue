@@ -15,6 +15,7 @@ const reasons = {
   no_session: '等待受信人脸', eyes_closed: '确认闭眼', reid_unavailable: 'ReID 不可用',
   detector_unavailable: '人体检测不可用', inference_error: '本次比对失败',
   disabled: '未使用在场会话', expired: '会话已到期',
+  region_match: '历史区域跟踪', region_static: '历史区域待确认', region_low: '历史区域失配',
 }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false})
 function time(at) {
@@ -82,6 +83,13 @@ const detections = computed(() => {
     tone: face.status === 'known' ? 'trusted' : face.status === 'eyes_closed' ? 'pending' : 'neutral',
     style: position(face.bbox_xyxy),
   }))
+  if (s.region_box) {
+    bodies.push({
+      type: 'region', name: '历史区域', label: `ReID ${formatScore(s.reid_similarity)}`,
+      detail: `区域阈值 ${formatScore(s.region_threshold)}`, style: position(s.region_box),
+      tone: s.trusted_present ? 'trusted' : 'pending',
+    })
+  }
   return [...bodies, ...faces]
 })
 const boxes = computed(() => detections.value.filter(d => d.style))
@@ -175,6 +183,7 @@ h4 { font-size: 15px; }
 .neutral { --stroke: var(--frame-line); }
 .box { position: absolute; border: 2px solid var(--stroke); }
 .box.face { border-style: dashed; }
+.box.region { border-style: dashed; --stroke: var(--primary, #2563eb); }
 .box span {
   position: absolute; top: 0; left: var(--label-left); right: var(--label-right); white-space: nowrap;
   padding: 3px 6px; background: var(--caption-bg); color: var(--panel); font-size: 12px;

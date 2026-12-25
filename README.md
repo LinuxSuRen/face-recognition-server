@@ -237,6 +237,14 @@ How a lock happens:
   Each comparison uses **prior** samples, not the current frame. A matching body
   can maintain the session indefinitely, even with a bystander in view.
   Keyboard activity, motion and an arbitrary body do not prove identity;
+- if a frame contains neither a face nor a detected body, the guard can check
+  the last trusted body rectangle (dashed blue) without counting it as a new
+  detection. It requires a match against **both** the last confirmed crop and
+  the face-confirmed gallery, with a floor of 0.80 or your higher threshold.
+  Local changes inside the rectangle are also required. After 3 seconds or the
+  configured delay (whichever is shorter) without local activity, the crop
+  stops confirming presence. The fallback cannot move the box, add samples,
+  start a session, or override a detection error;
 - after a session starts, the first missing or inconclusive observation starts
   **one** confirmation window. A trusted face or a sufficient match cancels
   it. Otherwise the next analysis at or after the deadline requests a lock

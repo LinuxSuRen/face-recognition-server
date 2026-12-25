@@ -241,7 +241,7 @@ func TestSessionDoesNotReviveAfterDeadline(t *testing.T) {
 	a.recognizeOnce(t)
 	a.engine = &personTestEngine{}
 	a.personProvider = personTestProvider{}
-	if v := a.recognizeOnce(t); v.ReidReason != "missing" || v.TrustedPresent {
+	if v := a.recognizeOnce(t); v.ReidReason != "region_static" || v.TrustedPresent || v.RegionBox == nil {
 		t.Fatalf("first loss: %+v", v)
 	}
 	a.personProvider = personTestProvider{boxes: []engine.PersonBox{sessionBody}}

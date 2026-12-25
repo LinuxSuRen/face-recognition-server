@@ -10,13 +10,15 @@ import (
 // SessionInfo is evidence, not a biometric template. Scores retain detector order;
 // a nil score means that the body was not compared, not a zero similarity.
 type SessionInfo struct {
-	SessionSince     string     `json:"session_since"`
-	GallerySize      int        `json:"gallery_size"`
-	ReidReason       string     `json:"reid_reason"`
-	ReidScores       []*float64 `json:"reid_scores"`
-	MatchedPerson    *int       `json:"matched_person"`
-	ReidLowThreshold float64    `json:"reid_low_threshold"`
-	SessionMode      bool       `json:"session_mode"`
+	RegionBox        *[4]float32 `json:"region_box"`
+	RegionThreshold  float64     `json:"region_threshold"`
+	SessionSince     string      `json:"session_since"`
+	GallerySize      int         `json:"gallery_size"`
+	ReidReason       string      `json:"reid_reason"`
+	ReidScores       []*float64  `json:"reid_scores"`
+	MatchedPerson    *int        `json:"matched_person"`
+	ReidLowThreshold float64     `json:"reid_low_threshold"`
+	SessionMode      bool        `json:"session_mode"`
 }
 
 type analysisKey struct{}
@@ -97,6 +99,9 @@ var reasoning = map[string]string{
 	"uncertain":            "外貌匹配不稳定，等待确认",
 	"mismatch":             "外貌不匹配，疑似换人",
 	"missing":              "未检测到受信人的身体",
+	"region_match":         "人体漏检，历史区域外貌匹配且有局部活动",
+	"region_static":        "历史区域缺少近期活动，无法确认在场",
+	"region_low":           "历史区域外貌匹配不足",
 	"no_session":           "等待受信人脸确认",
 	"eyes_closed":          "已确认闭眼",
 	"reid_unavailable":     "外貌模型不可用，仅依据人脸",
