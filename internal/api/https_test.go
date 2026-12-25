@@ -84,8 +84,20 @@ func TestHTTPSManagement(t *testing.T) {
 	do("PUT", path, "admin", c, 200)
 	do("POST", "/api/v1/auth/login", "", nil, 403)
 	do("GET", rootPath, "", nil, 200)
-	if !strings.Contains(do("GET", "/login", "", nil, 403).Body.String(), "https://127.0.0.1:") {
-		t.Fatal("missing upgrade link")
+	do("GET", "/api/v1/https/settings", "admin", nil, 403)
+	for _, method := range []string{"GET", "HEAD"} {
+		for _, page := range []string{"/", "/login", "/admin?tab=a%2Fb&view=1", "/a%2Fb"} {
+			redirect := do(method, page, "", nil, http.StatusFound)
+			want := "https://127.0.0.1:" + strconv.Itoa(c.Port) + page
+			if got := redirect.Header().Get("Location"); got != want || redirect.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s: got %q, want uncached redirect to %q", method, got, want)
+			}
+		}
+	}
+	unknown := httptest.NewRecorder()
+	handler.ServeHTTP(unknown, httptest.NewRequest("GET", "http://unknown.test/login", nil))
+	if unknown.Code != http.StatusForbidden || unknown.Header().Get("Location") != "" {
+		t.Fatal("redirected to an unconfigured host")
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)

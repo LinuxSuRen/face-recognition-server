@@ -2,10 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"html/template"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,8 +137,6 @@ func registerHTTPS(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("GET /api/v1/https/qr", admin)
 }
 
-var upgradePage = template.Must(template.New("https").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>请使用 HTTPS</title><main style="max-width:32rem;margin:8vh auto;padding:1rem;font:16px/1.7 system-ui;overflow-wrap:anywhere"><h2>请使用 HTTPS 安全访问</h2><p>管理员已停止通过 HTTP 提供登录和业务服务。</p>{{if .URL}}<a href="{{.URL}}">打开 {{.URL}}</a>{{else}}请向管理员获取证书包含的访问地址。{{end}}{{if .Fingerprint}}<p>请先通过可信渠道向管理员核对 SHA-256 指纹，确认一致后再安装并信任根证书。不要仅凭此页面安装。</p><code>{{.Fingerprint}}</code><p><a href="/api/v1/auth/https/ca.crt">下载公开根证书</a></p>{{end}}</main></html>`))
-
 // Keep the original socket for recovery and trust bootstrap. Never redirect
 // POST bodies or build links from an unchecked Host header.
 func httpsGate(manager *secureweb.Manager, next http.Handler) http.Handler {
@@ -152,17 +150,21 @@ func httpsGate(manager *secureweb.Manager, next http.Handler) http.Handler {
 			// plaintext access. Allow loopback recovery when HTTPS is down.
 			if s.Enabled && !s.KeepHTTP && (s.Active || !directLocal(r)) {
 				w.Header().Set("Cache-Control", "no-store")
-				if r.Method != http.MethodGet || strings.HasPrefix(r.URL.Path, "/api/") {
+				if (r.Method != http.MethodGet && r.Method != http.MethodHead) || strings.HasPrefix(r.URL.Path, "/api/") {
 					writeError(w, 403, "请使用 HTTPS 安全访问")
 					return
 				}
-				link := ""
-				if host := requestHostname(r); s.Active && slices.Contains(s.Hosts, host) {
-					link = "https://" + net.JoinHostPort(host, strconv.Itoa(s.Port)) + "/login"
+				host := requestHostname(r)
+				if !s.Active || !slices.Contains(s.Hosts, host) {
+					http.Error(w, "当前地址无法自动跳转，请向管理员获取可用的 HTTPS 地址。", http.StatusForbidden)
+					return
 				}
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				_ = upgradePage.Execute(w, struct{ URL, Fingerprint string }{link, s.CAFingerprint})
+				target := url.URL{
+					Scheme: "https", Host: net.JoinHostPort(host, strconv.Itoa(s.Port)),
+					Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery,
+				}
+				// Both the HTTPS port and the HTTP policy can change at runtime.
+				http.Redirect(w, r, target.String(), http.StatusFound)
 				return
 			}
 		}

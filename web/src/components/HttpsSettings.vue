@@ -94,7 +94,7 @@ function apply(reissue = false) {
     const status = current.value
     return request({enabled: false, port: status.port, mode: status.mode, keep_http: true, hosts: status.hosts})
   }
-  if (!keep_http && !window.confirm('关闭 HTTP 访问后，原地址仅显示提示。请先确认 HTTPS 地址可访问且设备已信任证书，否则可能无法登录。确认继续？')) return
+  if (!keep_http && !window.confirm('关闭 HTTP 访问后，浏览器打开原页面将自动跳转到 HTTPS。请先确认访问地址已包含在证书中，且设备已信任证书。确认继续？')) return
   if (reissue && !window.confirm('将使用原根证书为当前填写的地址重新签发服务器证书，同时应用本次修改。确认继续？')) return
   request({enabled, port, mode, keep_http, hosts: hosts.value, reissue})
 }
