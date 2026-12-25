@@ -128,13 +128,28 @@ export const meApi = {
   deleteFace(id) {
     return request(`/api/v1/me/faces/${id}`, {method: 'DELETE'})
   },
-  faceLogin(file) {
+  faceLogin(file, signal) {
     const form = new FormData()
     form.append('image', file)
-    return request('/api/v1/auth/face-login', {method: 'POST', body: form})
+    return request('/api/v1/auth/face-login', {method: 'POST', body: form, signal})
   },
-  faceLoginLiveness(form) {
-    return request('/api/v1/auth/face-login', {method: 'POST', body: form})
+  faceLoginLiveness(form, signal) {
+    return request('/api/v1/auth/face-login', {method: 'POST', body: form, signal})
+  },
+}
+
+export const httpsApi = {
+  settings(signal) {
+    return request('/api/v1/https/settings', {signal, cache: 'no-store'})
+  },
+  apply(config, signal) {
+    return request('/api/v1/https/settings', {method: 'PUT', body: JSON.stringify(config), signal})
+  },
+  info(signal) {
+    return request('/api/v1/auth/https', {signal, cache: 'no-store'})
+  },
+  qr(url) {
+    return `/api/v1/https/qr${queryString({url})}`
   },
 }
 
@@ -180,10 +195,10 @@ export const guardApi = {
 }
 
 export const authApi = {
-  cameraStatus() {
-    return request('/api/v1/auth/camera')
+  cameraStatus(signal) {
+    return request('/api/v1/auth/camera', {signal, cache: 'no-store'})
   },
-  serverFaceLogin() {
-    return request('/api/v1/auth/face-login/capture', {method: 'POST'})
+  serverFaceLogin(signal) {
+    return request('/api/v1/auth/face-login/capture', {method: 'POST', signal})
   },
 }

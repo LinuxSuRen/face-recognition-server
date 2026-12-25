@@ -3,6 +3,7 @@ import {onMounted, reactive, ref} from 'vue'
 import {adminApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
 import CameraSettings from '../components/CameraSettings.vue'
+import HttpsSettings from '../components/HttpsSettings.vue'
 
 const notice = ref('')
 const users = ref([])
@@ -165,6 +166,7 @@ onMounted(() => {
   <div class="admin">
     <p v-if="notice" class="notice">{{ notice }}</p>
 
+    <HttpsSettings />
     <CameraSettings />
 
     <section class="panel">
