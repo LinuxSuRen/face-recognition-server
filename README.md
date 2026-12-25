@@ -203,6 +203,44 @@ release in one go.
 > this binding requests. Use the Linux container or a newer machine for local
 > inference there.
 
+## Use an existing employee for face login
+
+As an administrator, open **我的人脸 → 关联已有员工** for your own account,
+or **系统管理 → 用户管理 → 人脸登录** for another account. Search by employee
+number or name and verify the person and **all** their samples before
+confirming: the employee will be able to sign in with that account's role.
+Only enabled, manually enrolled employees with face features and no existing
+account link are offered. Each account and employee can have only one link.
+
+Login reads the employee's current samples without copying photos or vectors.
+Only admins may change linked employees and their samples; external enrollment
+tokens cannot maintain login credentials. Non-admin users can see their link
+but cannot change it. While linked, independent account samples are retained
+but inactive. Disabling the employee or removing their last usable sample stops
+new face logins without falling back to personal samples. **解除关联** preserves
+the employee record. Unlinking or deleting the employee restores the account's
+previous personal samples. Password and OIDC login are unaffected.
+
+## Face login from a phone or another computer
+
+Open the login page in the device's browser. **人脸登录** uses that device's
+camera (front camera preferred on phones); recognition runs on the server.
+A LAN address such as `http://192.168.1.100:8080` is **not** a secure context
+for browser capture. Use trusted HTTPS, not a certificate warning bypass.
+
+1. Sign in as an admin on the server via `localhost`. Under **系统管理 → HTTPS**,
+   enable HTTPS (off by default, port `8443`). Include the LAN IP or DNS name
+   clients will use. Docker users must also publish `-p 8443:8443`.
+2. Use a trusted custom certificate or the built-in local CA. For the latter,
+   compare the downloaded root's SHA-256 fingerprint with the value shown on
+   the server's local admin page **before** trusting it. Trust extends beyond
+   this site. Never distribute a private key.
+3. Open the HTTPS URL or scan its QR code, confirm there is no certificate
+   warning, and allow camera access. Test HTTPS before turning off HTTP access.
+
+See [HTTPS setup, certificate installation and removal (中文)](docs/https.md)
+for mobile and desktop instructions, custom PEM files and troubleshooting.
+
 ## Server camera settings
 
 On Linux, open **系统管理 → 服务器摄像头** as an administrator. The server
@@ -427,13 +465,14 @@ A UVC camera usually allows only one streaming process. While the guard owns
 login. The login page therefore reuses the guard's stream:
 
 - `GET /api/v1/auth/camera` reports whether the server camera is usable for
-  this client (`allowed`, `available`, `owner`, `reason`);
-- when it is, 人脸登录 asks the server to capture and verify the face
+  this client (`local`, `allowed`, `available`, `owner`, `reason`);
+- on a direct loopback connection with the server camera available, Auto
+  asks the server to capture and verify the face
   (`POST /api/v1/auth/face-login/capture`) instead of calling
   `getUserMedia`, with a live preview from `GET /api/v1/auth/camera/frame`;
-- otherwise — remote client, still-picture self-test source, camera busy or
-  engine missing — the page falls back to the browser camera, so nothing
-  regresses for remote users;
+- otherwise Auto uses the browser camera. You can also choose the current
+  device manually. The login page only offers the server camera on loopback,
+  even if the API allow list below is wider;
 - passive liveness uses four frames spread over ~1.35 s taken from the
   guard's ring buffer, so the multi-frame check keeps working too.
 
@@ -510,7 +549,9 @@ All list endpoints share the pagination contract
 | POST | `/api/v1/auth/logout` | drop the session |
 | GET | `/api/v1/auth/session` | current user, auth/SSO state |
 | GET | `/api/v1/auth/oauth/{start,callback}` | OIDC authorization-code + PKCE flow |
-| GET / POST / DELETE | `/api/v1/me/faces` | manage my bound login faces |
+| GET / POST / DELETE | `/api/v1/me/faces` | personal login samples; GET also reports linked employee and permission |
+| GET | `/api/v1/users/eligible-employees?q=...` | search up to 50 available employees by name or number (admin) |
+| PUT | `/api/v1/users/{id}/employee` | link or replace with `{"employee_id":123}`, unlink with `{"employee_id":null}` (admin) |
 | POST / GET | `/api/v1/users` | create / page platform users (admin) |
 | PATCH | `/api/v1/users/{id}` | rename, reset password (deletes the bootstrap credential file), toggle, role (admin) |
 | POST / GET | `/api/v1/tokens` | issue (scope-picked) / list API tokens (admin) |
@@ -540,6 +581,10 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
 | POST | `/api/v1/guard/wake` | wake the display now (the 立即测试点亮 button; admin) |
 | GET | `/api/v1/auth/camera` | server-camera availability for face login (public, loopback by default) |
+| GET | `/api/v1/auth/https` | HTTPS availability and certificate names (public) |
+| GET | `/api/v1/auth/https/ca.crt` | local CA public root in DER format, when available |
+| GET / PUT | `/api/v1/https/settings` | HTTPS status and configuration (admin) |
+| GET | `/api/v1/https/qr` | QR code for a configured HTTPS URL (admin) |
 | GET | `/api/v1/auth/camera/frame` | newest guarded frame as the login preview (public, same scope) |
 | POST | `/api/v1/auth/face-login/capture` | capture from the server camera → session cookie (public, same scope) |
 

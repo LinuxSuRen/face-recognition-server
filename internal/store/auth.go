@@ -11,15 +11,16 @@ import (
 
 // User is one platform account (local password and/or federated OIDC).
 type User struct {
-	ID          int64  `json:"id"`
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name"`
-	Role        string `json:"role"` // admin | user
-	Enabled     bool   `json:"enabled"`
-	OidcLinked  bool   `json:"oidc_linked"`
-	PasswordSet bool   `json:"password_set"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	Employee    *BoundEmployee `json:"employee,omitempty"`
+	ID          int64          `json:"id"`
+	Username    string         `json:"username"`
+	DisplayName string         `json:"display_name"`
+	Role        string         `json:"role"` // admin | user
+	Enabled     bool           `json:"enabled"`
+	OidcLinked  bool           `json:"oidc_linked"`
+	PasswordSet bool           `json:"password_set"`
+	CreatedAt   string         `json:"created_at"`
+	UpdatedAt   string         `json:"updated_at"`
 }
 
 // UserUpdate patches a user; nil fields keep their values.
@@ -82,10 +83,12 @@ func (s *Store) ListUsers(ctx context.Context, page, pageSize int) ([]User, int,
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, username, display_name, role, enabled,
+		SELECT u.id, username, display_name, role, u.enabled,
 		       password_hash IS NOT NULL AND password_hash != '',
-		       oidc_sub IS NOT NULL, created_at, updated_at
-		FROM users ORDER BY id LIMIT ? OFFSET ?`,
+		       oidc_sub IS NOT NULL, u.created_at, u.updated_at,
+		       COALESCE(e.id,0),COALESCE(e.employee_no,''),COALESCE(e.name,''),COALESCE(e.enabled,0),`+loginSampleCount+`
+		FROM users u LEFT JOIN account_employees b ON b.user_id=u.id
+		LEFT JOIN employees e ON e.id=b.employee_id ORDER BY u.id LIMIT ? OFFSET ?`,
 		pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
@@ -94,10 +97,15 @@ func (s *Store) ListUsers(ctx context.Context, page, pageSize int) ([]User, int,
 	users := []User{}
 	for rows.Next() {
 		var user User
+		var employee BoundEmployee
 		var displayName sql.NullString
 		if err := rows.Scan(&user.ID, &user.Username, &displayName, &user.Role, &user.Enabled,
-			&user.PasswordSet, &user.OidcLinked, &user.CreatedAt, &user.UpdatedAt); err != nil {
+			&user.PasswordSet, &user.OidcLinked, &user.CreatedAt, &user.UpdatedAt,
+			&employee.ID, &employee.EmployeeNo, &employee.Name, &employee.Enabled, &employee.SampleCount); err != nil {
 			return nil, 0, err
+		}
+		if employee.ID != 0 {
+			user.Employee = &employee
 		}
 		user.DisplayName = displayName.String
 		users = append(users, user)

@@ -49,6 +49,8 @@ func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("DELETE /api/v1/me/faces/{id}", api.deleteMyFace)
 
 	mux.HandleFunc("GET /api/v1/users", api.listUsers)
+	mux.HandleFunc("GET /api/v1/users/eligible-employees", api.eligibleEmployees)
+	mux.HandleFunc("PUT /api/v1/users/{id}/employee", api.bindEmployee)
 	mux.HandleFunc("POST /api/v1/users", api.createUser)
 	mux.HandleFunc("PATCH /api/v1/users/{id}", api.updateUser)
 
@@ -76,6 +78,23 @@ type loginPayload struct {
 	Password string `json:"password"`
 }
 
+// Never import a plaintext session into HTTPS or send its secure counterpart
+// over HTTP. The __Host- prefix also prevents domain-scoped overrides.
+func sessionName(r *http.Request) string {
+	if r.TLS != nil {
+		return "__Host-" + auth.SessionCookie
+	}
+	return auth.SessionCookie
+}
+
+func setSession(w http.ResponseWriter, r *http.Request, token string) {
+	maxAge := int(auth.SessionLifetime.Seconds())
+	if token == "" {
+		maxAge = -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionName(r), Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
+}
+
 func (api *authAPI) login(w http.ResponseWriter, r *http.Request) {
 	var body loginPayload
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
@@ -90,24 +109,15 @@ func (api *authAPI) login(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = api.deps.Store.CreateLoginEvent(r.Context(),
 		user.ID, "password", 0, nil, "", clientIP(r))
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.SessionCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(auth.SessionLifetime.Seconds()),
-	})
+	setSession(w, r, token)
 	writeJSON(w, http.StatusOK, user)
 }
 
 func (api *authAPI) logout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(auth.SessionCookie); err == nil {
+	if cookie, err := r.Cookie(sessionName(r)); err == nil {
 		_ = api.auth.Logout(r.Context(), cookie.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: auth.SessionCookie, Value: "", Path: "/", MaxAge: -1,
-	})
+	setSession(w, r, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -264,14 +274,7 @@ func (api *authAPI) faceLoginWithLiveness(w http.ResponseWriter, r *http.Request
 
 func (api *authAPI) completeFaceLogin(w http.ResponseWriter, r *http.Request,
 	token string, user *store.User, similarity float64, image []byte, mimeType string) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.SessionCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(auth.SessionLifetime.Seconds()),
-	})
+	setSession(w, r, token)
 	_ = api.deps.Store.CreateLoginEvent(r.Context(),
 		user.ID, "face", math.Round(similarity*10000)/10000,
 		image, mimeType, clientIP(r))
@@ -296,8 +299,19 @@ func (api *authAPI) listMyFaces(w http.ResponseWriter, r *http.Request) {
 	if faces == nil {
 		faces = []store.UserFace{}
 	}
-	writeJSON(w, http.StatusOK, PageResponse{
-		Data: faces, Page: 1, Total: len(faces), PageSize: MaxPageSize,
+	employee, err := api.deps.Store.BoundEmployee(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, 500, "读取关联员工失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		PageResponse
+		Employee *store.BoundEmployee `json:"employee"`
+		CanBind  bool                 `json:"can_bind"`
+		UserID   int64                `json:"user_id"`
+	}{
+		PageResponse: PageResponse{Data: faces, Page: 1, Total: len(faces), PageSize: MaxPageSize},
+		Employee:     employee, CanBind: api.deps.AuthEnabled && user.Role == auth.AdminRole, UserID: user.ID,
 	})
 }
 
@@ -339,6 +353,10 @@ func (api *authAPI) addMyFace(w http.ResponseWriter, r *http.Request) {
 		Image:         upload.Content,
 		ImageMimeType: upload.ContentType,
 	})
+	if errors.Is(err, store.ErrBoundFace) {
+		writeError(w, 409, "账号已关联员工，请先解除关联再录入个人样本")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存人脸样本失败")
 		return
@@ -409,14 +427,7 @@ func (api *authAPI) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error=session", http.StatusFound)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.SessionCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(auth.SessionLifetime.Seconds()),
-	})
+	setSession(w, r, token)
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 

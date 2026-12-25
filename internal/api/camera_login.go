@@ -62,7 +62,13 @@ func (l *loginAttemptLimiter) allow(client string) bool {
 // It deliberately reads the peer address instead of X-Forwarded-For: a
 // client-controlled header must never grant access to the machine camera.
 func (api *authAPI) cameraLoginAllowed(r *http.Request) bool {
-	return api.deps.Config.ServerCameraLogin.Allowed(net.ParseIP(directClientIP(r)))
+	ip := net.ParseIP(directClientIP(r))
+	// A loopback reverse proxy must not grant a remote browser the default
+	// localhost privilege. Explicit non-loopback CIDR policy remains intact.
+	if ip.IsLoopback() && !directLocal(r) {
+		return false
+	}
+	return api.deps.Config.ServerCameraLogin.Allowed(ip)
 }
 
 // serverCamera resolves the camera provider, preferring the explicit one.
@@ -87,6 +93,7 @@ func (api *authAPI) cameraStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"allowed":          allowed,
+		"local":            directLocal(r),
 		"available":        available,
 		"owner":            status.Owner,
 		"source":           status.Source,

@@ -151,6 +151,7 @@ func (s *Store) ListGuardTemplates(ctx context.Context) ([]MatchTemplate, error)
 		FROM user_faces f
 		JOIN users u ON u.id = f.user_id
 		WHERE u.enabled = 1 AND f.embedding_dim > 0
+		AND NOT EXISTS (SELECT 1 FROM account_employees b WHERE b.user_id=u.id)
 		ORDER BY 1`)
 	if err != nil {
 		return nil, err

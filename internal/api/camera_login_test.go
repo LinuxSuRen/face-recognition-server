@@ -110,6 +110,7 @@ func newCameraRouter(t *testing.T, faceEngine engine.Engine, camera guard.Camera
 // cameraRequest issues a request from the given peer address.
 func cameraRequest(handler http.Handler, method, path, remoteAddr string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, nil)
+	request.Host = "localhost:8080"
 	request.RemoteAddr = remoteAddr
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -147,6 +148,13 @@ func TestCameraStatusEndpoint(t *testing.T) {
 	payload := decodeBody(t, recorder)
 	if payload["allowed"] != true || payload["available"] != true || payload["owner"] != "idle" {
 		t.Fatalf("loopback client must be allowed: %v", payload)
+	}
+	proxy := httptest.NewRequest(http.MethodGet, "https://face.example.com/api/v1/auth/camera/frame", nil)
+	proxy.RemoteAddr = "127.0.0.1:5555"
+	blocked := httptest.NewRecorder()
+	handler.ServeHTTP(blocked, proxy)
+	if blocked.Code != http.StatusForbidden {
+		t.Fatalf("loopback proxy must not grant preview: %d", blocked.Code)
 	}
 
 	recorder = cameraRequest(handler, http.MethodGet, "/api/v1/auth/camera", "192.0.2.9:5555")

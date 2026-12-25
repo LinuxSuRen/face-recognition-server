@@ -2,6 +2,7 @@
 .github
 bin
 data
+**/*.https
 models
 web/node_modules
 web/dist
