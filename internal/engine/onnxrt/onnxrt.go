@@ -149,6 +149,13 @@ type ortEngine struct {
 	eyeSession *ort.DynamicAdvancedSession
 	eyeInput   *ort.Tensor[float32]
 
+	// person is the optional whole-body detector; nil means the models
+	// directory has no person model.
+	person *personDetector
+	// reid is the optional re-identification embedder; nil means the models
+	// directory has no reid model.
+	reid *personReid
+
 	modelVersion string
 }
 
@@ -225,6 +232,47 @@ func New(opts engine.Options) (engine.Engine, error) {
 		}
 	}
 
+	var person *personDetector
+	if opts.PersonDetectorPath != "" {
+		if info, statErr := os.Stat(opts.PersonDetectorPath); statErr == nil && !info.IsDir() {
+			person, err = loadPersonDetector(opts.PersonDetectorPath)
+			if err != nil {
+				detector.Destroy()
+				recognizer.Destroy()
+				recognizerInput.Destroy()
+				if eyeInput != nil {
+					eyeInput.Destroy()
+				}
+				if eyeSession != nil {
+					eyeSession.Destroy()
+				}
+				return nil, err
+			}
+		}
+	}
+
+	var reid *personReid
+	if opts.PersonReidPath != "" {
+		if info, statErr := os.Stat(opts.PersonReidPath); statErr == nil && !info.IsDir() {
+			reid, err = loadPersonReid(opts.PersonReidPath)
+			if err != nil {
+				detector.Destroy()
+				recognizer.Destroy()
+				recognizerInput.Destroy()
+				if eyeInput != nil {
+					eyeInput.Destroy()
+				}
+				if eyeSession != nil {
+					eyeSession.Destroy()
+				}
+				if person != nil {
+					person.close()
+				}
+				return nil, err
+			}
+		}
+	}
+
 	return &ortEngine{
 		opts:            opts,
 		detector:        detector,
@@ -234,6 +282,8 @@ func New(opts engine.Options) (engine.Engine, error) {
 		recognizerInput: recognizerInput,
 		eyeSession:      eyeSession,
 		eyeInput:        eyeInput,
+		person:          person,
+		reid:            reid,
 		modelVersion:    modelVersion(opts.RecognizerPath),
 	}, nil
 }
@@ -254,6 +304,37 @@ func (e *ortEngine) Extract(img *engine.Image) ([]engine.ExtractedFace, error) {
 // EyesOpenSupported reports whether the eye-state classifier is loaded.
 func (e *ortEngine) EyesOpenSupported() bool {
 	return e.eyeSession != nil
+}
+
+// PersonDetectionSupported reports whether the whole-body detector is loaded.
+func (e *ortEngine) PersonDetectionSupported() bool {
+	return e.person != nil
+}
+
+// DetectPersons returns whole-body boxes, largest first.
+func (e *ortEngine) DetectPersons(img *engine.Image) ([]engine.PersonBox, error) {
+	if e.person == nil {
+		return nil, engine.ErrEngineUnavailable
+	}
+	return e.person.detectPersons(img)
+}
+
+// PersonReidSupported reports whether the re-identification model is loaded.
+func (e *ortEngine) PersonReidSupported() bool {
+	if e.reid == nil {
+		return false
+	}
+	e.reid.mu.Lock()
+	defer e.reid.mu.Unlock()
+	return e.reid.onnx != nil
+}
+
+// EmbedPerson returns the appearance embedding of a whole-body crop.
+func (e *ortEngine) EmbedPerson(img *engine.Image, box engine.PersonBox) ([]float32, error) {
+	if e.reid == nil {
+		return nil, engine.ErrEngineUnavailable
+	}
+	return e.reid.embed(img, box)
 }
 
 // ModelVersion identifies the recognizer weights: file name plus a short
@@ -282,6 +363,12 @@ func (e *ortEngine) Close() error {
 		errs = append(errs, e.eyeSession.Destroy())
 	}
 	e.eyeMu.Unlock()
+	if e.person != nil {
+		errs = append(errs, e.person.close())
+	}
+	if e.reid != nil {
+		errs = append(errs, e.reid.close())
+	}
 	return errors.Join(errs...)
 }
 

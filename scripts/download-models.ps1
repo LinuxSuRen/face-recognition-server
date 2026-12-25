@@ -18,6 +18,14 @@ $models = @(
     @{
         Url = "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx"
         Name = "open_closed_eye.onnx"
+    },
+    @{
+        Url = "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx"
+        Name = "object_detection_yolox_2022nov.onnx"
+    },
+    @{
+        Url = "https://huggingface.co/obendidi/reid-vit-tiny-ONNX/resolve/a8b6bfced2ddd201134ef5b5ce43e74eac997dec/onnx/model.onnx"
+        Name = "person_reid_vit_tiny.onnx"
     }
 )
 

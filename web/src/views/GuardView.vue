@@ -2,49 +2,15 @@
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue'
 import {facesApi, guardApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
+import {useGuardSnapshot} from '../composables/useGuardSnapshot'
+import GuardMonitor from '../components/GuardMonitor.vue'
 
 // The guard page mirrors the server state: it never decides anything itself,
 // it only edits the persisted configuration and renders the audit trail.
 const notice = ref('')
 const busy = ref(false)
-// dirty keeps the 2s status poll from overwriting what the admin is typing.
 const dirty = ref(false)
-const status = reactive({
-  enabled: false,
-  running: false,
-  ready: false,
-  locker: '',
-  detail: '',
-  source: '',
-  lock_after_seconds: 3,
-  cooldown_seconds: 30,
-  present_multiplier: 2,
-  trusted_grace_seconds: 10,
-  trigger: 'unknown_face',
-  trust_mode: 'all',
-  trusted_employee_ids: [],
-  wake_on_trusted: false,
-  wake_delay_seconds: 2,
-  wake_cooldown_seconds: 30,
-  require_eyes_open: false,
-  eyes_idle_seconds: 60,
-  eyes_confirm_seconds: 8,
-  eyes_open_supported: false,
-  waker: '',
-  last_wake_at: '',
-  known_faces: 0,
-  unknown_faces: 0,
-  unusable_faces: 0,
-  faces: [],
-  triggering: false,
-  triggering_since: '',
-  last_frame_at: '',
-  last_analysis_at: '',
-  last_lock_at: '',
-  last_lock_reason: '',
-  last_error: '',
-  has_frame: false,
-})
+const {status, frame, unavailable, refresh: loadStatus} = useGuardSnapshot(applyStatus)
 const form = reactive({
   enabled: false,
   source: '',
@@ -61,6 +27,9 @@ const form = reactive({
   require_eyes_open: false,
   eyes_idle_seconds: 60,
   eyes_confirm_seconds: 8,
+  person_detection: true,
+  person_reid: true,
+  reid_threshold: 0.5,
 })
 // employees available for the trust allowlist
 const employees = ref([])
@@ -105,32 +74,32 @@ const sourceSelection = computed({
 })
 const triggerOptions = [
   {value: 'unknown_face', label: '出现未授信的人（陌生人）'},
-  {value: 'no_known_face', label: '画面中没有授信的人（人离开或来了陌生人）'},
+  {value: 'no_known_face', label: '画面中没有授信的人'},
   {value: 'no_face', label: '画面里完全没有脸'},
 ]
 const trustOptions = [
   {value: 'all', label: '全部已录入人员（员工库 + 平台账号人脸）'},
   {value: 'allowlist', label: '仅限指定的员工清单'},
 ]
-const triggerText = computed(() => triggerOptions.find((option) => option.value === status.trigger)?.label || '检测到未录入的人')
+const sessionMode = computed(() => form.trigger === 'no_known_face' && form.person_detection && form.person_reid)
 const events = ref([])
 const eventPage = reactive({page: 1, pageSize: 10, total: 0})
-const frameTick = ref(0)
-const frameBroken = ref(false)
-let pollTimer = null
+let noticeTimer
 let lastSeenLockAt = ''
 
 const stateText = computed(() => {
-  if (!status.enabled) return '未启用'
-  if (status.running && status.ready) return status.triggering ? '正在计时' : '守护中'
-  if (status.running) return '正在连接摄像头'
+  if (unavailable.value) return '连接中断'
+  if (status.value.enabled === undefined) return '读取中'
+  if (!status.value.enabled) return '未启用'
+  if (status.value.running && status.value.ready) return status.value.triggering ? '正在计时' : '守护中'
+  if (status.value.running) return '正在连接摄像头'
   return '已启用但未运行'
 })
 
 const stateClass = computed(() => {
-  if (!status.enabled || !status.running) return 'idle'
-  if (!status.ready) return 'warn'
-  return status.triggering ? 'warn' : 'ok'
+  if (!status.value.enabled || !status.value.running) return 'idle'
+  if (!status.value.ready) return 'warn'
+  return status.value.triggering ? 'warn' : 'ok'
 })
 
 const sourceHint = computed(() => {
@@ -145,23 +114,25 @@ const sourceHint = computed(() => {
 
 function setNotice(text) {
   notice.value = text
-  if (text) setTimeout(() => (notice.value === text ? (notice.value = '') : null), 6000)
+  clearTimeout(noticeTimer)
+  if (text) noticeTimer = setTimeout(() => (notice.value = ''), 6000)
 }
 
 function applyStatus(data) {
-  Object.assign(status, data)
-  status.faces = data.faces || []
   if (!busy.value && !dirty.value) {
     Object.assign(form, {
       enabled: data.enabled,
-      source: data.source,
+      source: data.source || '',
       lock_after_seconds: data.lock_after_seconds,
       cooldown_seconds: data.cooldown_seconds,
       present_multiplier: data.present_multiplier ?? 2,
       trusted_grace_seconds: data.trusted_grace_seconds ?? 10,
+      person_detection: data.person_detection ?? true,
+      person_reid: data.person_reid ?? true,
+      reid_threshold: data.reid_threshold ?? 0.5,
       trigger: data.trigger,
       trust_mode: data.trust_mode || 'all',
-      trusted_employee_ids: data.trusted_employee_ids || [],
+      trusted_employee_ids: [...data.trusted_employee_ids],
       wake_on_trusted: Boolean(data.wake_on_trusted),
       require_eyes_open: Boolean(data.require_eyes_open),
       eyes_idle_seconds: data.eyes_idle_seconds ?? 60,
@@ -170,10 +141,6 @@ function applyStatus(data) {
       wake_cooldown_seconds: data.wake_cooldown_seconds || 30,
     })
     customSource.value = false
-  }
-  if (data.running && data.has_frame) {
-    frameTick.value = Date.now()
-    frameBroken.value = false
   }
   if (data.last_lock_at && data.last_lock_at !== lastSeenLockAt) {
     lastSeenLockAt = data.last_lock_at
@@ -210,15 +177,6 @@ function toggleTrustedEmployee(id) {
   form.trusted_employee_ids.push(id)
 }
 
-async function loadStatus() {
-  try {
-    const data = await guardApi.status()
-    applyStatus(data)
-  } catch (error) {
-    setNotice(friendlyError(error))
-  }
-}
-
 async function loadEvents(page = eventPage.page) {
   try {
     const data = await guardApi.listEvents({page, page_size: eventPage.pageSize})
@@ -231,15 +189,22 @@ async function loadEvents(page = eventPage.page) {
 }
 
 async function saveConfiguration() {
+  if (!(form.reid_threshold > 0 && form.reid_threshold <= 1)) {
+    setNotice('外貌相似度阈值需大于 0 且不超过 1')
+    return
+  }
   busy.value = true
   try {
-    const data = await guardApi.updateConfiguration({
+    await guardApi.updateConfiguration({
       enabled: form.enabled,
       source: form.source.trim(),
       lock_after_seconds: Number(form.lock_after_seconds),
       cooldown_seconds: Number(form.cooldown_seconds),
       present_multiplier: Number(form.present_multiplier),
       trusted_grace_seconds: Number(form.trusted_grace_seconds),
+      person_detection: Boolean(form.person_detection),
+      person_reid: Boolean(form.person_reid),
+      reid_threshold: Number(form.reid_threshold),
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
@@ -250,9 +215,9 @@ async function saveConfiguration() {
       wake_delay_seconds: Number(form.wake_delay_seconds),
       wake_cooldown_seconds: Number(form.wake_cooldown_seconds),
     })
-    applyStatus(data)
     dirty.value = false
     setNotice(form.enabled ? '屏幕守护已开启' : '屏幕守护已关闭')
+    await loadStatus()
   } catch (error) {
     setNotice(friendlyError(error))
   } finally {
@@ -309,23 +274,14 @@ function eventReasonText(reason) {
   }
 }
 
-function faceStatusText(face) {
-  if (face.status === 'known') return face.name || '员工'
-  if (face.status === 'eyes_closed') return `${face.name || '员工'}（闭眼）`
-  if (face.status === 'unusable') return '人脸质量不足'
-  return '陌生人'
-}
-
 onMounted(() => {
-  loadStatus()
   loadSources()
   loadEmployees()
   loadEvents(1)
-  pollTimer = setInterval(loadStatus, 2000)
 })
 
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  clearTimeout(noticeTimer)
 })
 </script>
 
@@ -338,7 +294,7 @@ onUnmounted(() => {
         <div>
           <h3>屏幕守护</h3>
           <p class="muted">
-            摄像头识别到未授信的人、或画面中没有授信的人时，本机自动锁屏。锁屏由服务器进程调用系统命令完成，关闭浏览器后仍然生效。
+            守护服务按所选触发条件锁定本机屏幕，关闭浏览器后仍然生效。
           </p>
         </div>
         <span class="state" :class="stateClass">
@@ -346,7 +302,8 @@ onUnmounted(() => {
         </span>
       </header>
       <p v-if="status.detail" class="muted">状态：{{ status.detail }}</p>
-      <p v-if="status.last_error" class="error">{{ status.last_error }}</p>
+      <p v-if="unavailable" class="error">无法获取守护状态，正在重试。请检查网络和服务是否正常。</p>
+      <p v-else-if="status.last_error" class="error">守护服务遇到异常，请检查视频源、模型及服务日志。</p>
 
       <div class="actions">
         <button class="primary" :disabled="busy" @click="testLock">立即测试锁屏</button>
@@ -357,6 +314,8 @@ onUnmounted(() => {
         </span>
       </div>
     </section>
+
+    <GuardMonitor :status="status" :frame="frame" :unavailable="unavailable" />
 
     <section class="panel">
       <header class="head">
@@ -381,8 +340,7 @@ onUnmounted(() => {
           </option>
         </select>
         <p class="muted">
-          「没有授信的人」模式在连续 {{ form.lock_after_seconds }} 秒看不到信任名单中的人后锁屏，画面无人和来了陌生人都在其中；
-          只想在镜头前彻底没人时锁屏，选「画面里完全没有脸」。
+          选择「画面中没有授信的人」并开启人体检测和外貌一致性，才会使用在场会话。只要受信人仍在场，旁人入镜不会单独触发锁屏。
         </p>
       </div>
 
@@ -557,7 +515,7 @@ onUnmounted(() => {
             max="60"
             @input="dirty = true"
           />
-          <p class="muted">未录入人脸需要持续出现这么久才锁屏，可避免路人一掠而过。</p>
+          <p class="muted">{{ sessionMode ? '建立会话后，从失去在场证据开始计时，恢复匹配会取消倒计时。' : '触发条件持续满足时的基础锁屏延迟。' }}</p>
         </div>
         <div class="field">
           <label for="guard-cooldown">冷却时间（秒）</label>
@@ -573,6 +531,7 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <p class="muted trust-summary">在场超时倍数与授信宽限期用于传统判定及尚未建立会话时的计时。已建立的在场会话只使用触发延迟，不叠加这两项。</p>
       <div class="field-row">
         <div class="field">
           <label for="guard-present-multiplier">在场超时倍数</label>
@@ -604,6 +563,57 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div class="setting-row">
+        <div>
+          <strong>在场会话 · 行人重识别 ReID</strong>
+          <p class="muted">
+            {{ sessionMode ? '按当前设置，保存后可使用在场会话。' : '当前设置使用传统判定，不会通过人体维持信任。' }}
+            由授信人脸建立会话并采集外貌样本。低头或转身时，持续匹配的身体可维持会话，不设固定时限。会话结束后需重新识别人脸。
+          </p>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="guard-person-detection">人体检测</label>
+          <label class="switch">
+            <input
+              id="guard-person-detection"
+              v-model="form.person_detection"
+              type="checkbox"
+              @change="dirty = true"
+            />
+            <span class="slider"></span>
+          </label>
+          <p class="muted">用 YOLOX 检测整人，作为「受信人还在画面」的信号。</p>
+        </div>
+        <div class="field">
+          <label for="guard-person-reid">外貌一致性（换人检测）</label>
+          <label class="switch">
+            <input
+              id="guard-person-reid"
+              v-model="form.person_reid"
+              type="checkbox"
+              @change="dirty = true"
+            />
+            <span class="slider"></span>
+          </label>
+          <p class="muted">对比当前人体与会话中的外貌样本。关闭或模型不可用时，不能仅凭有人入镜维持信任。</p>
+        </div>
+      </div>
+      <div class="field">
+        <label for="guard-reid-threshold">外貌相似度阈值</label>
+        <input
+          id="guard-reid-threshold"
+          v-model.number="form.reid_threshold"
+          type="number"
+          min="0.01"
+          max="1"
+          step="0.01"
+          @input="dirty = true"
+        />
+        <p class="muted">高阈值越高，匹配越严格。低阈值为高阈值的 80%，两者之间的分数还需结合连续观测判断。</p>
+      </div>
+
       <p v-if="status.last_wake_at" class="muted">最近唤醒：{{ status.last_wake_at }}</p>
       <p class="muted trust-summary">
         当前授信：
@@ -617,58 +627,8 @@ onUnmounted(() => {
       </p>
 
       <div class="actions">
-        <button class="primary" :disabled="busy" @click="saveConfiguration">{{ busy ? '正在保存…' : '保存设置' }}</button>
+        <button class="primary" :disabled="busy || !status.trigger" @click="saveConfiguration">{{ busy ? '正在保存…' : '保存设置' }}</button>
         <span class="muted">锁屏方式：{{ status.locker || '未检测到可用的锁屏命令' }}</span>
-      </div>
-    </section>
-
-    <section class="panel">
-      <header class="head">
-        <h3>当前画面</h3>
-        <span class="muted">
-          <template v-if="status.last_analysis_at">最近分析 {{ status.last_analysis_at }}</template>
-          <template v-else>尚无分析结果</template>
-        </span>
-      </header>
-      <div class="viewer">
-        <div class="stage">
-          <img
-            v-if="status.running && status.has_frame && !frameBroken"
-            :src="`/api/v1/guard/frame?t=${frameTick}`"
-            alt="守护摄像头画面"
-            @error="frameBroken = true"
-          />
-          <div v-else class="placeholder muted">
-            {{ status.running ? '正在等待摄像头画面…' : '启用屏幕守护后这里显示摄像头画面。' }}
-          </div>
-        </div>
-        <aside class="faces">
-          <p class="muted">
-            员工 {{ status.known_faces }} · 陌生人 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}
-          </p>
-          <p v-if="status.triggering" class="warning">
-            已连续触发「{{ triggerText }}」<template v-if="status.triggering_since">（自 {{ status.triggering_since }} 起）</template>，达到触发延迟后会立即锁屏。
-          </p>
-          <ul>
-            <li v-for="(face, index) in status.faces" :key="index" :class="face.status">
-              <span class="dot"></span>
-              <div class="copy">
-                <strong>{{ faceStatusText(face) }}</strong>
-                <small>{{
-                  face.status === 'known'
-                    ? '已录入人脸'
-                    : face.status === 'unknown'
-                      ? '未录入人脸'
-                      : face.status === 'eyes_closed'
-                        ? '闭眼（视为不在场）'
-                        : '无法比对'
-                }}</small>
-              </div>
-              <span class="score">{{ face.status === 'unusable' ? '—' : formatScore(face.similarity) }}</span>
-            </li>
-          </ul>
-          <p v-if="!status.faces.length" class="muted">画面中没有检测到人脸。</p>
-        </aside>
       </div>
     </section>
 
@@ -677,7 +637,8 @@ onUnmounted(() => {
         <h3>锁屏记录</h3>
         <span class="muted">触发锁屏时保存了一张画面，便于回溯是谁触发的</span>
       </header>
-      <table v-if="events.length">
+      <div v-if="events.length" class="table-wrap">
+      <table>
         <thead>
           <tr><th>时间</th><th>结果</th><th>原因</th><th>画面人数</th><th>最相似度</th><th>照片</th></tr>
         </thead>
@@ -701,6 +662,7 @@ onUnmounted(() => {
           </tr>
         </tbody>
       </table>
+      </div>
       <p v-else class="muted">还没有锁屏记录。</p>
       <div v-if="eventPage.total > eventPage.pageSize" class="pager">
         <button :disabled="eventPage.page <= 1" @click="loadEvents(eventPage.page - 1)">上一页</button>
@@ -716,7 +678,12 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  overflow-wrap: anywhere;
 }
+
+.guard-page > *, .field, .setting-row > div { min-width: 0; }
+.table-wrap { overflow-x: auto; }
+.table-wrap table { min-width: 720px; }
 
 .notice {
   border-radius: 8px;
@@ -787,16 +754,9 @@ onUnmounted(() => {
   font-size: 14px;
 }
 
-.warning {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.12);
-  border-radius: 8px;
-  padding: 8px 12px;
-  font-size: 13px;
-}
-
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 16px;
@@ -843,90 +803,6 @@ onUnmounted(() => {
 
 .field p {
   margin: 0;
-}
-
-.viewer {
-  display: grid;
-  grid-template-columns: minmax(320px, 1.6fr) minmax(240px, 1fr);
-  gap: 16px;
-  margin-top: 12px;
-}
-
-.stage {
-  position: relative;
-  border-radius: 8px;
-  overflow: hidden;
-  background: #101827;
-  aspect-ratio: 16 / 9;
-}
-
-.stage img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-
-.placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.faces ul {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.faces li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.faces li .dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: #94a3b8;
-}
-
-.faces li.known .dot {
-  background: var(--ok);
-}
-
-.faces li.unknown .dot {
-  background: var(--danger);
-}
-
-.faces li.unusable .dot {
-  background: #94a3b8;
-}
-
-.faces .copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.faces .copy small {
-  color: var(--muted);
-}
-
-.faces .score {
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
 }
 
 table {
@@ -1061,12 +937,16 @@ td.failed {
 }
 
 @media (max-width: 900px) {
-  .viewer {
-    grid-template-columns: 1fr;
-  }
-
+  :global(body:has(.guard-page) .topbar) { flex-wrap: wrap; gap: 8px; padding: 10px 12px; position: static; }
+  :global(body:has(.guard-page) .topbar nav) { order: 3; flex-wrap: wrap; }
+  :global(body:has(.guard-page) .topbar nav a) { display: inline-flex; align-items: center; padding: 6px 9px; min-height: 44px; }
+  :global(.page:has(.guard-page)) { padding: 12px; }
+  .guard-page > .panel { padding: 14px; }
   .field-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+  .head, .pager { flex-wrap: wrap; }
+  .guard-page button, .field select, input:not([type=checkbox]) { min-height: 44px; }
+  .field select, input:not([type=checkbox]) { font-size: 16px; min-width: 0; max-width: 100%; }
 }
 </style>

@@ -455,3 +455,41 @@ func TestGuardPresenceTimeoutConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// TestGuardPersonManagementConfiguration covers the person-management knobs.
+func TestGuardPersonManagementConfiguration(t *testing.T) {
+	handler, _, _, _, photo := guardTestServer(t)
+	recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", map[string]any{
+		"enabled":          true,
+		"source":           "image:" + photo,
+		"trigger":          "no_known_face",
+		"person_detection": true,
+		"person_reid":      true,
+		"reid_threshold":   0.8,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("person-management configuration = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	status := decodeBody(t, recorder)
+	if status["person_detection"] != true ||
+		status["person_reid"] != true ||
+		status["reid_threshold"].(float64) != 0.8 {
+		t.Fatalf("status must expose the person-management knobs: %v", status)
+	}
+	for name, payload := range map[string]map[string]any{
+		"reid above range": {"reid_threshold": 1.1},
+	} {
+		body := map[string]any{
+			"enabled": true,
+			"source":  "image:" + photo,
+			"trigger": "no_known_face",
+		}
+		for key, value := range payload {
+			body[key] = value
+		}
+		recorder := doJSON(t, handler, http.MethodPut, "/api/v1/guard/configuration", body)
+		if recorder.Code != http.StatusUnprocessableEntity && recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 422", name, recorder.Code)
+		}
+	}
+}

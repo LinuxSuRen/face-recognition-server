@@ -949,6 +949,47 @@ func TestE2EScreenGuardEyesOpen(t *testing.T) {
 	}
 }
 
+func TestE2EGuardSessionPreview(t *testing.T) {
+	server := startServerWithEnv(t, "FACE_RECOGNITION_LOCK_COMMAND=echo mock-lock")
+	if _, err := createEmployeeWithSample(t, server, "REID", "测试用户"); err != nil {
+		t.Fatal(err)
+	}
+	status, payload := postJSON(t, server, "PUT", "/api/v1/guard/configuration", map[string]any{
+		"enabled": true, "source": "image:" + writeSamplePhoto(t), "trigger": "no_known_face", "person_detection": true, "person_reid": true, "wake_on_trusted": false,
+	})
+	if status != http.StatusOK {
+		t.Fatal(status, payload)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		s := guardStatus(t, server)
+		if score, ok := s["reid_similarity"].(float64); ok && score > 0.99 && s["session_active"] == true && s["gallery_size"] == float64(1) {
+			id, ok := s["analysis_id"].(string)
+			if !ok || id == "" || s["decision_reason"] == "" {
+				t.Fatal(s)
+			}
+			for key, want := range map[string]int{id: 200, "expired": 404} {
+				req, err := http.NewRequest("GET", server.baseURL+"/api/v1/guard/frame?analysis_id="+key, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attachSession(req, server)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != want || (want == 200 && res.Header.Get("Content-Type") != "image/jpeg") {
+					t.Fatalf("frame %s: %s", key, res.Status)
+				}
+			}
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("no historical ReID comparison: %v", guardStatus(t, server))
+}
+
 // TestE2EScreenGuardPresenceDelaysLock verifies the presence-aware absence
 // delay: a stranger (a face, but nobody trusted) keeps the screen unlocked
 // for present_multiplier × lock_after_seconds instead of the base delay.

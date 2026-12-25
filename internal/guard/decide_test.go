@@ -236,3 +236,18 @@ func TestTrackerStrangerTriggerKeepsTheBaseDelay(t *testing.T) {
 		t.Fatalf("the explicit stranger trigger must not use the presence extension")
 	}
 }
+
+func TestTriggerNoKnownFaceRespectsTrustedPresent(t *testing.T) {
+	// a trusted presence kept alive by activity/identity-hold must disarm the
+	// absence trigger even though no face is recognised this frame
+	v := Verdict{Known: 0, TrustedPresent: true}
+	if triggered(TriggerNoKnownFace, v) {
+		t.Fatalf("trusted presence must disarm no_known_face")
+	}
+	if !triggered(TriggerNoKnownFace, Verdict{Known: 0}) {
+		t.Fatalf("an empty verdict must still arm no_known_face")
+	}
+	if triggered(TriggerNoKnownFace, Verdict{Known: 1}) {
+		t.Fatalf("a recognised face must still disarm no_known_face")
+	}
+}

@@ -70,6 +70,9 @@ type guardConfigurationPayload struct {
 	WakeCooldown        *int     `json:"wake_cooldown_seconds"`
 	PresentMultiplier   *float64 `json:"present_multiplier"`
 	TrustedGraceSeconds *int     `json:"trusted_grace_seconds"`
+	PersonDetection     *bool    `json:"person_detection"`
+	PersonReid          *bool    `json:"person_reid"`
+	ReidThreshold       *float64 `json:"reid_threshold"`
 }
 
 // updateConfiguration validates, applies and persists the guard settings.
@@ -142,6 +145,19 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	if body.TrustedGraceSeconds != nil {
 		settings.TrustedGraceSeconds = *body.TrustedGraceSeconds
+	}
+	if body.PersonDetection != nil {
+		settings.PersonDetection = *body.PersonDetection
+	}
+	if body.PersonReid != nil {
+		settings.PersonReid = *body.PersonReid
+	}
+	if body.ReidThreshold != nil {
+		if *body.ReidThreshold <= 0 || *body.ReidThreshold > 1 {
+			writeError(w, http.StatusUnprocessableEntity, "外貌相似度阈值必须大于 0 且不超过 1")
+			return
+		}
+		settings.ReidThreshold = *body.ReidThreshold
 	}
 	// validate explicitly provided values before normalization: silently
 	// replacing an out-of-range value with a default would hide admin typos
@@ -230,7 +246,10 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"eyes_idle_seconds", settings.EyesIdleSeconds,
 		"eyes_confirm_seconds", settings.EyesConfirmSeconds,
 		"present_multiplier", settings.PresentMultiplier,
-		"trusted_grace_seconds", settings.TrustedGraceSeconds)
+		"trusted_grace_seconds", settings.TrustedGraceSeconds,
+		"person_detection", settings.PersonDetection,
+		"person_reid", settings.PersonReid,
+		"reid_threshold", settings.ReidThreshold)
 	writeJSON(w, http.StatusOK, api.manager.Status())
 }
 
@@ -257,8 +276,14 @@ func (api *guardAPI) lock(w http.ResponseWriter, r *http.Request) {
 }
 
 // frame serves the newest camera frame for the aim/debug preview.
-func (api *guardAPI) frame(w http.ResponseWriter, _ *http.Request) {
-	frame, ok := api.manager.LatestFrame()
+func (api *guardAPI) frame(w http.ResponseWriter, req *http.Request) {
+	var frame []byte
+	var ok bool
+	if query := req.URL.Query(); query.Has("analysis_id") {
+		frame, ok = api.manager.AnalyzedFrame(query.Get("analysis_id"))
+	} else {
+		frame, ok = api.manager.LatestFrame()
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "暂无摄像头画面")
 		return

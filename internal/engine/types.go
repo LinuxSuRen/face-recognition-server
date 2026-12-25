@@ -22,6 +22,12 @@ type Options struct {
 	// EyeStatePath points to an optional open/closed eye classifier; when
 	// empty or missing the engine simply reports no eye state.
 	EyeStatePath string
+	// PersonDetectorPath points to an optional whole-body person detector
+	// (YOLOX); when empty or missing the engine reports no person boxes.
+	PersonDetectorPath string
+	// PersonReidPath points to an optional person re-identification model;
+	// when empty or missing the engine reports no appearance embeddings.
+	PersonReidPath string
 	// DetectorThreshold is the YuNet confidence gate (default 0.8).
 	DetectorThreshold float64
 	// NMSThreshold suppresses overlapping detections (default 0.3).
@@ -100,6 +106,34 @@ type ExtractedFace struct {
 // EyeStateProvider is implemented by engines that can classify eye state.
 type EyeStateProvider interface {
 	EyesOpenSupported() bool
+}
+
+// PersonBox is one whole-body detection, in original image coordinates.
+type PersonBox struct {
+	// BBoxXYXY is the box as left, top, right, bottom.
+	BBoxXYXY [4]float32
+	// Score is the detector confidence.
+	Score float32
+}
+
+// PersonDetectorProvider is implemented by engines that can detect a whole
+// person, used to keep the guard attached to the owner even when the face
+// leaves the frame (head down, turned away).
+type PersonDetectorProvider interface {
+	PersonDetectionSupported() bool
+	DetectPersons(img *Image) ([]PersonBox, error)
+}
+
+// PersonReidProvider is implemented by engines that can embed a whole-body
+// crop into a re-identification feature vector. The guard uses it to decide
+// whether the person still in frame is the same trusted owner (head down,
+// turned away) or somebody else.
+type PersonReidProvider interface {
+	PersonReidSupported() bool
+	// EmbedPerson returns the L2-normalized appearance embedding of the given
+	// person crop, or nil if the crop is degenerate. The box is in original
+	// image coordinates (left, top, right, bottom).
+	EmbedPerson(img *Image, box PersonBox) ([]float32, error)
 }
 
 // Quality mirrors the enrollment gates of the reference pipeline.

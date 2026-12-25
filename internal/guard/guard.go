@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -89,7 +90,17 @@ const (
 	SettingPresentMultiplier = "guard_present_multiplier"
 	// SettingTrustedGrace is the minimum time the screen stays unlocked after
 	// the last trusted face, so turning the head cannot lock it.
-	SettingTrustedGrace  = "guard_trusted_grace_seconds"
+	SettingTrustedGrace = "guard_trusted_grace_seconds"
+	// SettingPersonDetection enables the whole-body detector that keeps the
+	// identity attached to a person when the face is out of view.
+	SettingPersonDetection = "guard_person_detection"
+	// SettingPersonReid enables the re-identification appearance check that
+	// tells "the same person is still here" from "somebody else took the
+	// seat". When disabled, any detected body keeps the session trusted.
+	SettingPersonReid = "guard_person_reid"
+	// SettingReidThreshold is the minimum cosine similarity between the
+	// session's recorded appearance and the body in frame to keep trust.
+	SettingReidThreshold = "guard_reid_threshold"
 	SettingWakeOnTrusted = "guard_wake_on_trusted"
 	SettingWakeDelay     = "guard_wake_delay_seconds"
 	SettingWakeCooldown  = "guard_wake_cooldown_seconds"
@@ -133,6 +144,15 @@ type Settings struct {
 	// TrustedGraceSeconds is the minimum time the screen stays unlocked after
 	// the last trusted face.
 	TrustedGraceSeconds int `json:"trusted_grace_seconds"`
+	// PersonDetection enables the whole-body detector (when the engine has
+	// one) that carries the trusted-person session while the face is hidden.
+	PersonDetection bool `json:"person_detection"`
+	// PersonReid enables the re-identification appearance check for the
+	// session; when disabled, any detected body keeps the session trusted.
+	PersonReid bool `json:"person_reid"`
+	// ReidThreshold is the minimum cosine similarity to keep the session's
+	// recorded appearance matching the body in frame.
+	ReidThreshold float64 `json:"reid_threshold"`
 }
 
 // DefaultSettings returns the defaults used before anything is configured.
@@ -149,6 +169,9 @@ func DefaultSettings() Settings {
 		EyesConfirmSeconds:  8,
 		PresentMultiplier:   2,
 		TrustedGraceSeconds: 10,
+		PersonDetection:     true,
+		PersonReid:          true,
+		ReidThreshold:       0.5,
 	}
 }
 
@@ -183,6 +206,9 @@ func (s Settings) withDefaults() Settings {
 	}
 	if s.PresentMultiplier <= 0 {
 		s.PresentMultiplier = defaults.PresentMultiplier
+	}
+	if s.ReidThreshold <= 0 {
+		s.ReidThreshold = defaults.ReidThreshold
 	}
 	// normalise the allowlist: positive, de-duplicated, stable order
 	if s.TrustMode == TrustModeAllowlist {
@@ -250,6 +276,9 @@ func (s Settings) Validate() error {
 	}
 	if normalized.TrustedGraceSeconds < 0 || normalized.TrustedGraceSeconds > 120 {
 		return errors.New("授信宽限期需在 0-120 秒之间")
+	}
+	if normalized.ReidThreshold <= 0 || normalized.ReidThreshold > 1 {
+		return errors.New("外貌相似度阈值需在 0-1 之间")
 	}
 	if normalized.LockAfterSeconds < 1 || normalized.LockAfterSeconds > 60 {
 		return errors.New("触发延迟需在 1-60 秒之间")
@@ -427,6 +456,11 @@ func (m *Manager) Configure(settings Settings) error {
 	previous := m.settings
 	m.settings = normalized
 	running := m.run != nil
+	if running && !reflect.DeepEqual(previous, normalized) {
+		m.run.mu.Lock()
+		m.run.invalidate(m.now(), "配置变更，等待重新确认身份")
+		m.run.mu.Unlock()
+	}
 	m.mu.Unlock()
 
 	if !normalized.Enabled {
@@ -461,6 +495,7 @@ func (m *Manager) Start() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	instance := &run{
+		epoch:   nextEpoch.Add(1),
 		manager: m,
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -515,6 +550,7 @@ func (m *Manager) ManualLock(ctx context.Context) error {
 		now := m.now()
 		instance.mu.Lock()
 		instance.lastLockAt = now
+		instance.endTrust(now, "手动锁屏，会话结束")
 		instance.lastLockReason = reason
 		instance.wokenSinceLock = false
 		instance.lastLockProbeAt = now
@@ -574,26 +610,35 @@ func (m *Manager) LatestFrame() ([]byte, bool) {
 
 // Status is the UI projection of the guard state.
 type Status struct {
+	SessionInfo
+	Diagnostics
 	Settings
-	Running           bool       `json:"running"`
-	Ready             bool       `json:"ready"`
-	Locker            string     `json:"locker"`
-	Waker             string     `json:"waker,omitempty"`
-	EyesOpenSupported bool       `json:"eyes_open_supported"`
-	Detail            string     `json:"detail"`
-	Faces             []FaceInfo `json:"faces"`
-	KnownFaces        int        `json:"known_faces"`
-	UnknownFaces      int        `json:"unknown_faces"`
-	UnusableFaces     int        `json:"unusable_faces"`
-	Triggering        bool       `json:"triggering"`
-	TriggeringSince   string     `json:"triggering_since,omitempty"`
-	LastFrameAt       string     `json:"last_frame_at,omitempty"`
-	LastAnalysisAt    string     `json:"last_analysis_at,omitempty"`
-	LastLockAt        string     `json:"last_lock_at,omitempty"`
-	LastLockReason    string     `json:"last_lock_reason,omitempty"`
-	LastWakeAt        string     `json:"last_wake_at,omitempty"`
-	LastError         string     `json:"last_error,omitempty"`
-	HasFrame          bool       `json:"has_frame"`
+	Running           bool               `json:"running"`
+	Ready             bool               `json:"ready"`
+	Locker            string             `json:"locker"`
+	Waker             string             `json:"waker,omitempty"`
+	EyesOpenSupported bool               `json:"eyes_open_supported"`
+	Detail            string             `json:"detail"`
+	Faces             []FaceInfo         `json:"faces"`
+	KnownFaces        int                `json:"known_faces"`
+	UnknownFaces      int                `json:"unknown_faces"`
+	UnusableFaces     int                `json:"unusable_faces"`
+	Triggering        bool               `json:"triggering"`
+	TriggeringSince   string             `json:"triggering_since,omitempty"`
+	LastFrameAt       string             `json:"last_frame_at,omitempty"`
+	LastAnalysisAt    string             `json:"last_analysis_at,omitempty"`
+	LastLockAt        string             `json:"last_lock_at,omitempty"`
+	LastLockReason    string             `json:"last_lock_reason,omitempty"`
+	LastWakeAt        string             `json:"last_wake_at,omitempty"`
+	LastError         string             `json:"last_error,omitempty"`
+	HasFrame          bool               `json:"has_frame"`
+	TrustedPresent    bool               `json:"trusted_present"`
+	SessionActive     bool               `json:"session_active"`
+	TrustedName       string             `json:"trusted_name"`
+	ReidSimilarity    *float64           `json:"reid_similarity"`
+	Present           bool               `json:"present"`
+	Motion            float64            `json:"motion,omitempty"`
+	Persons           []engine.PersonBox `json:"persons"`
 }
 
 // Status returns a consistent snapshot.
@@ -622,6 +667,10 @@ func (m *Manager) Status() Status {
 	instance.mu.Lock()
 	defer instance.mu.Unlock()
 	status.Running = true
+	status.SessionInfo = instance.verdict.SessionInfo
+	status.Diagnostics = instance.diagnostics
+	status.Timeline = append([]transition{}, instance.diagnostics.Timeline...)
+	status.History = append([]scoreSample{}, instance.diagnostics.History...)
 	status.HasFrame = instance.latestJPEG != nil
 	status.Ready = status.HasFrame && !instance.lastAnalysisAt.IsZero()
 	status.Detail = instance.detail
@@ -638,6 +687,13 @@ func (m *Manager) Status() Status {
 	status.LastLockAt = formatTime(instance.lastLockAt)
 	status.LastLockReason = instance.lastLockReason
 	status.LastWakeAt = formatTime(instance.lastWakeAt)
+	status.TrustedPresent = instance.verdict.TrustedPresent
+	status.SessionActive = instance.verdict.SessionActive
+	status.TrustedName = instance.verdict.TrustedName
+	status.ReidSimilarity = instance.verdict.ReidSimilarity
+	status.Present = instance.verdict.Present
+	status.Motion = instance.verdict.Motion
+	status.Persons = instance.verdict.Persons
 	status.LastError = instance.lastError
 	return status
 }
@@ -661,6 +717,10 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 		settings.PresentMultiplier)
 	settings.TrustedGraceSeconds = int(st.GetSettingFloat(ctx, SettingTrustedGrace,
 		float64(settings.TrustedGraceSeconds)))
+	settings.PersonDetection = st.GetSettingBool(ctx, SettingPersonDetection, settings.PersonDetection)
+	settings.PersonReid = st.GetSettingBool(ctx, SettingPersonReid, settings.PersonReid)
+	settings.ReidThreshold = st.GetSettingFloat(ctx, SettingReidThreshold,
+		settings.ReidThreshold)
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
@@ -691,6 +751,9 @@ func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error
 		SettingEyesConfirmSeconds: float64(settings.EyesConfirmSeconds),
 		SettingPresentMultiplier:  settings.PresentMultiplier,
 		SettingTrustedGrace:       float64(settings.TrustedGraceSeconds),
+		SettingPersonDetection:    settings.PersonDetection,
+		SettingPersonReid:         settings.PersonReid,
+		SettingReidThreshold:      settings.ReidThreshold,
 		SettingWakeOnTrusted:      settings.WakeOnTrusted,
 		SettingWakeDelay:          float64(settings.WakeDelaySeconds),
 		SettingWakeCooldown:       float64(settings.WakeCooldownSeconds),
@@ -743,6 +806,10 @@ type run struct {
 	latestJPEG     []byte
 	seq            uint64
 	analyzedSeq    uint64
+	epoch          uint64
+	analysis       analysisContext // owned by analysisLoop
+	diagnostics    Diagnostics
+	previews       [4]analyzedFrame
 	verdict        Verdict
 	armed          bool
 	lastFrameAt    time.Time
@@ -846,6 +913,10 @@ func (r *run) readerLoop(ctx context.Context) {
 			return
 		}
 		detail := "摄像头取流中断，正在重连"
+		r.mu.Lock()
+		r.latestJPEG = nil
+		r.invalidate(r.manager.now(), detail)
+		r.mu.Unlock()
 		if tail := strings.TrimSpace(source.StderrTail()); tail != "" {
 			detail += "：" + firstLine(tail)
 		}
@@ -871,6 +942,7 @@ func (m *Manager) newSourceFactoryChecked() (SourceFactory, error) {
 
 // analysisLoop analyzes the newest frame at a fixed pace.
 func (r *run) analysisLoop(ctx context.Context) {
+	defer r.analysis.clear()
 	ticker := time.NewTicker(r.manager.analysisEvery)
 	defer ticker.Stop()
 	for {
@@ -892,7 +964,15 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	frame := r.latestJPEG
 	seq := r.seq
+	epoch := r.epoch
 	r.mu.Unlock()
+	if r.analysis.epoch != epoch {
+		r.analysis.clear()
+		r.analysis.epoch = epoch
+	}
+	now := r.manager.now()
+	r.analysis.at = now
+	ctx = context.WithValue(ctx, analysisKey{}, &r.analysis)
 
 	img, err := engine.DecodeImage(frame)
 	if err != nil {
@@ -905,7 +985,11 @@ func (r *run) analyzeOnce(ctx context.Context) {
 		return
 	}
 	settings := r.manager.Settings()
-	now := r.manager.now()
+	r.mu.Lock()
+	if ctx.Err() != nil || epoch != r.epoch {
+		r.mu.Unlock()
+		return
+	}
 	result := r.tracker.observeWithDwell(verdict, now,
 		settings.lockAfter(), settings.cooldown(), settings.Trigger,
 		dwellOptions{
@@ -913,9 +997,9 @@ func (r *run) analyzeOnce(ctx context.Context) {
 			TrustedGrace:      settings.trustedGrace(),
 		})
 
-	r.mu.Lock()
 	r.analyzedSeq = seq
 	r.verdict = verdict
+	r.publish(now, frame, img.Width, img.Height, result)
 	r.lastAnalysisAt = now
 	r.armed = result.Armed
 	r.streakSince = r.tracker.streakSince
@@ -930,6 +1014,10 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 
 	if locked, known := r.manager.locker.Locked(ctx); known && locked {
+		r.mu.Lock()
+		r.endTrust(now, "屏幕已锁定，会话结束")
+		r.mu.Unlock()
+		r.analysis.clear()
 		r.setDetail("屏幕已锁定，跳过本次锁屏")
 		return
 	}
@@ -945,6 +1033,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	}
 	r.mu.Lock()
 	r.lastLockAt = now
+	r.endTrust(now, "锁屏成功，会话结束")
 	r.lastLockReason = settings.Trigger
 	r.detail = triggerDetail(settings.Trigger)
 	// a fresh lock starts a new wake episode; the guard knows the screen is
@@ -954,6 +1043,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	r.lockedState = true
 	r.lockedKnown = true
 	r.mu.Unlock()
+	r.analysis.clear()
 	r.manager.record(Event{
 		Kind: "lock", Reason: settings.Trigger,
 		KnownCount: verdict.Known, UnknownCount: verdict.Unknown,

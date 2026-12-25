@@ -38,16 +38,36 @@ type FaceAnalyzer struct {
 	store      *store.Store
 	thresholds recognizer.Thresholds
 	// idle gates the eyes policy on keyboard/mouse inactivity; nil means the
-	// platform cannot measure idleness and the policy stays inactive.
+	// platform cannot measure idleness.
 	idle screenlock.IdleFunc
 	// now overrides the clock in tests.
 	now func() time.Time
+
+	// personProvider detects whole bodies, the presence signal that survives a
+	// head turned out of frame.
+	personProvider engine.PersonDetectorProvider
+	// reidProvider embeds a whole-body crop into an appearance feature so the
+	// guard can tell "the same person is still here" from "somebody else".
+	reidProvider engine.PersonReidProvider
 
 	mu         sync.Mutex
 	eyeSamples []eyeSample
 
 	motion       motionDetector
 	lastPresence time.Time
+
+	// Protect the entire frame, including motion and gallery updates, from
+	// concurrent analysis or cleanup when a run stops.
+	frameMu sync.Mutex
+	epoch   uint64
+	session personSession
+}
+
+func (a *FaceAnalyzer) resetFrameState() {
+	a.session = personSession{}
+	a.motion = motionDetector{}
+	a.lastPresence = time.Time{}
+	a.resetEyes()
 }
 
 // eyesOpenSupported reports whether the engine can classify eye state.
@@ -63,16 +83,35 @@ func NewFaceAnalyzer(eng engine.Engine, st *store.Store, thresholds recognizer.T
 		return nil
 	}
 	analyzer := &FaceAnalyzer{engine: eng, store: st, thresholds: thresholds, idle: idle, now: time.Now}
+	if provider, ok := eng.(engine.PersonDetectorProvider); ok {
+		analyzer.personProvider = provider
+	}
+	if provider, ok := eng.(engine.PersonReidProvider); ok {
+		analyzer.reidProvider = provider
+	}
 	return analyzer.analyze
 }
 
-// analyze extracts the faces of one frame and classifies each one.
-//
-// The guard is stricter than the interactive recognition view: a similarity
-// between the unknown and known thresholds is a suspicious near-miss, so it
-// counts as a stranger and can arm the lock. Only a similarity at or above
-// the known threshold is a trusted face.
+// analyze extracts the faces of one frame, classifies each one, and fuses the
+// per-frame results with a whole-body "session": a trusted awake face opens a
+// session for that person, and the session keeps the screen unlocked while the
+// person's body stays in frame with a matching appearance — no matter whether
+// the face is visible.
 func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict, error) {
+	a.frameMu.Lock()
+	defer a.frameMu.Unlock()
+	epoch := sessionEpoch(ctx)
+	registerSessionReset(ctx, func() {
+		a.frameMu.Lock()
+		defer a.frameMu.Unlock()
+		if a.epoch == epoch {
+			a.resetFrameState()
+		}
+	})
+	if a.epoch != epoch {
+		a.resetFrameState()
+		a.epoch = epoch
+	}
 	faces, err := a.engine.Extract(img)
 	if err != nil {
 		return Verdict{}, err
@@ -80,6 +119,9 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	now := time.Now()
 	if a.now != nil {
 		now = a.now()
+	}
+	if frame, ok := ctx.Value(analysisKey{}).(*analysisContext); ok && !frame.at.IsZero() {
+		now = frame.at
 	}
 	motion := a.motion.observe(img)
 	presentNow := len(faces) > 0 || motion >= motionThreshold
@@ -103,6 +145,21 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	if !eyesPolicy {
 		a.resetEyes()
 	}
+
+	// whole-body detections carry the presence of the trusted person while the
+	// face is out of view (head down, turned away)
+	var persons []engine.PersonBox
+	var detectorIssue string
+	if settings.PersonDetection {
+		if a.personProvider == nil || !a.personProvider.PersonDetectionSupported() {
+			detectorIssue = "detector_unavailable"
+		} else if detected, detectErr := a.personProvider.DetectPersons(img); detectErr != nil {
+			detectorIssue = "inference_error"
+		} else {
+			persons = detected
+		}
+	}
+
 	version := a.engine.ModelVersion()
 	index := make([]recognizer.Template, 0, len(templates))
 	for _, template := range templates {
@@ -120,9 +177,16 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 			ModelVersion: template.ModelVersion,
 		})
 	}
-	verdict := Verdict{Faces: make([]FaceInfo, 0, len(faces)), Present: present, Motion: motion}
+	verdict := Verdict{
+		Faces:   make([]FaceInfo, 0, len(faces)),
+		Present: present,
+		Motion:  motion,
+		Persons: persons,
+	}
 	matchedTrusted := false
-	for _, face := range faces {
+	var identity recognizer.Result
+	identityIndex := -1
+	for i, face := range faces {
 		info := FaceInfo{BBox: face.Face.BBoxXYXY}
 		if face.Embedding == nil {
 			info.Status = "unusable"
@@ -138,9 +202,9 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 			confirmed := eyesPolicy && a.eyesClosedConfirmed(closed, face.EyesOpen != nil,
 				time.Duration(settings.EyesConfirmSeconds)*time.Second)
 			if confirmed {
-				// resting with eyes closed is not a present user: the
-				// identity stays in the audit, but the trigger arms like an
-				// unknown face
+				// resting with eyes closed is not a present user: the identity
+				// stays in the audit, but the trigger arms regardless of the
+				// body session
 				info.Status = "eyes_closed"
 				info.Name = result.Name
 				info.Similarity = result.Similarity
@@ -150,6 +214,10 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 				info.Name = result.Name
 				info.Similarity = result.Similarity
 				verdict.Known++
+				// Keep the existing owner if several trusted faces are visible.
+				if identityIndex < 0 || result.EmployeeID == a.session.id {
+					identity, identityIndex = result, i
+				}
 			}
 		} else {
 			info.Status = "unknown"
@@ -158,6 +226,8 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		}
 		verdict.Faces = append(verdict.Faces, info)
 	}
+
+	a.updateSession(&verdict, img, now, settings, index, identity, identityIndex, matchedTrusted, detectorIssue)
 	if !matchedTrusted {
 		// no trusted face in this frame: a returning face starts with a clean
 		// eye-state window instead of inheriting an old closed streak
@@ -192,9 +262,9 @@ func (a *FaceAnalyzer) eyesClosedConfirmed(closed, readable bool, confirm time.D
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := a.now()
-	if a.now == nil {
-		now = time.Now()
+	now := time.Now()
+	if a.now != nil {
+		now = a.now()
 	}
 	cutoff := now.Add(-eyeSampleWindow)
 	kept := a.eyeSamples[:0]
