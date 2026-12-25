@@ -2,6 +2,7 @@
 import {onMounted, reactive, ref} from 'vue'
 import {adminApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
+import CameraSettings from '../components/CameraSettings.vue'
 
 const notice = ref('')
 const users = ref([])
@@ -164,6 +165,8 @@ onMounted(() => {
   <div class="admin">
     <p v-if="notice" class="notice">{{ notice }}</p>
 
+    <CameraSettings />
+
     <section class="panel">
       <header class="row">
         <h3>用户</h3>
@@ -310,6 +313,11 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.admin > .panel {
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .notice {
