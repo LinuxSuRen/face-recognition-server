@@ -11,6 +11,7 @@ internal/httpui/dist/*
 # Runtime data and models (downloaded via scripts/download-models). Anchored to
 # the repository root so nested Go packages such as internal/models stay tracked.
 /data/
+*.https/
 /models/
 
 # Local third-party artifacts (onnxruntime archive for CGO builds)
