@@ -62,6 +62,10 @@ func DefaultSourceFactory(spec string) (SourceFactory, error) {
 
 // newDeviceSourceFactory pulls a V4L2 device through ffmpeg.
 func newDeviceSourceFactory(device string) (SourceFactory, error) {
+	return deviceSource(device, captureProfile{})
+}
+
+func deviceSource(device string, p captureProfile) (SourceFactory, error) {
 	if !strings.HasPrefix(device, "/dev/") {
 		return nil, fmt.Errorf("摄像头设备路径无效：%s（示例：/dev/video0）", device)
 	}
@@ -75,20 +79,36 @@ func newDeviceSourceFactory(device string) (SourceFactory, error) {
 		// refresh the UVC color pipeline: a frozen white balance leaves the
 		// camera delivering all-green frames in every pixel format
 		_ = normalizeCameraColor(device)
-		return startCommandSource(ctx, deviceArgs(device))
+		return startCommandSource(ctx, captureArgs(device, p))
 	}, nil
 }
 
 // deviceArgs is the ffmpeg command line for a V4L2 camera.
 func deviceArgs(device string) []string {
-	return []string{
+	return captureArgs(device, captureProfile{})
+}
+
+func captureArgs(device string, p captureProfile) []string {
+	args := []string{
 		"-hide_banner", "-loglevel", "warning",
 		"-fflags", "nobuffer", "-flags", "low_delay",
-		"-f", "v4l2", "-i", device,
-		"-an",
-		"-vf", fmt.Sprintf("fps=%d", analysisFPS),
-		"-f", "mjpeg", "-",
+		"-f", "v4l2",
 	}
+	mode := p.Input
+	if format := map[string]string{"MJPG": "mjpeg", "YUYV": "yuyv422"}[mode.Format]; format != "" {
+		args = append(args, "-input_format", format)
+	}
+	if mode.Width > 0 {
+		args = append(args, "-video_size", fmt.Sprintf("%dx%d", mode.Width, mode.Height))
+	}
+	if mode.CaptureFPS > 0 {
+		args = append(args, "-framerate", fmt.Sprintf("%g", mode.CaptureFPS))
+	}
+	fps := p.Requested.OutputFPS
+	if fps == 0 {
+		fps = analysisFPS
+	}
+	return append(args, "-i", device, "-an", "-vf", fmt.Sprintf("fps=%d", fps), "-f", "mjpeg", "-")
 }
 
 // startCommandSource runs ffmpeg and exposes its concatenated JPEG output.

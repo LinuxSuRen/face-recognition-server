@@ -108,6 +108,7 @@ const (
 
 // Settings are the persisted guard preferences.
 type Settings struct {
+	capture          captureProfile
 	Enabled          bool   `json:"enabled"`
 	Source           string `json:"source"`
 	LockAfterSeconds int    `json:"lock_after_seconds"`
@@ -182,6 +183,9 @@ func (s Settings) withDefaults() Settings {
 		s.Source = defaults.Source
 	} else {
 		s.Source = strings.TrimSpace(s.Source)
+	}
+	if s.capture.Requested.Source != devicePath(s.Source) {
+		s.capture = captureProfile{}
 	}
 	if s.LockAfterSeconds <= 0 {
 		s.LockAfterSeconds = defaults.LockAfterSeconds
@@ -375,6 +379,9 @@ type Options struct {
 
 // Manager owns the optional guard lifecycle and its latest state.
 type Manager struct {
+	captureMu     sync.Mutex // serializes device ownership changes; never held by a reader goroutine
+	preview       *run
+	previewTimer  *time.Timer
 	logger        *slog.Logger
 	analyzer      Analyzer
 	locker        screenlock.Locker
@@ -448,6 +455,8 @@ func (m *Manager) Check(settings Settings) error {
 // Configure applies new settings. A disabled guard stops; a source change
 // restarts the running stream; the rest applies to the next decision.
 func (m *Manager) Configure(settings Settings) error {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
 	normalized := settings.withDefaults()
 	if err := normalized.Validate(); err != nil {
 		return err
@@ -464,17 +473,24 @@ func (m *Manager) Configure(settings Settings) error {
 	m.mu.Unlock()
 
 	if !normalized.Enabled {
-		m.Stop()
+		m.stop()
 		return nil
 	}
 	if running && previous.Source != normalized.Source {
-		m.Stop()
+		m.stop()
 	}
-	return m.Start()
+	return m.start()
 }
 
 // Start begins guarding if it is configured, enabled and has an engine.
 func (m *Manager) Start() error {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
+	return m.start()
+}
+
+func (m *Manager) start() error {
+	m.stopPreview()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.run != nil {
@@ -490,10 +506,16 @@ func (m *Manager) Start() error {
 	if m.locker == nil {
 		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
 	}
-	if _, err := m.newSourceFactory(settings.Source); err != nil {
+	if _, err := m.newSourceFactory(settings); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	m.launch(ctx, cancel, nil)
+	return nil
+}
+
+// launch requires m.mu and captureMu. initial is an already verified stream.
+func (m *Manager) launch(ctx context.Context, cancel context.CancelFunc, initial FrameSource) {
 	instance := &run{
 		epoch:   nextEpoch.Add(1),
 		manager: m,
@@ -502,12 +524,18 @@ func (m *Manager) Start() error {
 		detail:  "正在启动摄像头…",
 	}
 	m.run = instance
-	instance.start(ctx)
-	return nil
+	instance.start(ctx, initial)
 }
 
 // Stop stops a running guard; safe to call when stopped.
 func (m *Manager) Stop() {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
+	m.stop()
+}
+
+func (m *Manager) stop() {
+	m.stopPreview()
 	m.mu.Lock()
 	instance := m.run
 	m.run = nil
@@ -523,11 +551,14 @@ func (m *Manager) Stop() {
 func (m *Manager) Close() { m.Stop() }
 
 // newSourceFactory resolves the factory for a source spec.
-func (m *Manager) newSourceFactory(spec string) (SourceFactory, error) {
+func (m *Manager) newSourceFactory(settings Settings) (SourceFactory, error) {
 	if m.sourceFactory != nil {
 		return m.sourceFactory, nil
 	}
-	return DefaultSourceFactory(spec)
+	if path := devicePath(settings.Source); path != "" {
+		return deviceSource(path, settings.capture)
+	}
+	return DefaultSourceFactory(settings.Source)
 }
 
 // ManualLock locks the screen right now (the "test lock" button) and records
@@ -727,6 +758,7 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 	settings.WakeCooldownSeconds = int(st.GetSettingFloat(ctx, SettingWakeCooldown,
 		float64(settings.WakeCooldownSeconds)))
 	if stored, err := st.GetSettings(ctx); err == nil {
+		settings.loadCapture(stored[settingCamera])
 		if mode, ok := stored[SettingTrustMode].(string); ok && mode != "" {
 			settings.TrustMode = mode
 		}
@@ -740,6 +772,7 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
+		settingCamera:             settings.capture,
 		SettingEnabled:            settings.Enabled,
 		SettingSource:             settings.Source,
 		SettingLockAfter:          float64(settings.LockAfterSeconds),
@@ -836,11 +869,11 @@ type run struct {
 }
 
 // start launches the reader and analysis loops.
-func (r *run) start(ctx context.Context) {
+func (r *run) start(ctx context.Context, initial FrameSource) {
 	r.wg.Add(2)
 	go func() {
 		defer r.wg.Done()
-		r.readerLoop(ctx)
+		r.readerLoop(ctx, initial)
 	}()
 	go func() {
 		defer r.wg.Done()
@@ -868,22 +901,22 @@ func (r *run) setError(message string) {
 
 // readerLoop keeps the newest frame coming, reconnecting forever: a camera
 // unplugged and plugged back must not silently disable the guard.
-func (r *run) readerLoop(ctx context.Context) {
+func (r *run) readerLoop(ctx context.Context, initial FrameSource) {
 	attempt := 0
 	for {
-		if ctx.Err() != nil {
-			return
-		}
-		factory, err := r.manager.newSourceFactoryChecked()
-		if err != nil {
-			r.setDetail("视频源不可用：" + err.Error())
-			if !sleepBackoff(ctx, attempt) {
+		source := initial
+		initial = nil
+		var err error
+		if source == nil {
+			if ctx.Err() != nil {
 				return
 			}
-			attempt++
-			continue
+			var factory SourceFactory
+			factory, err = r.manager.newSourceFactory(r.manager.Settings())
+			if err == nil {
+				source, err = factory(ctx)
+			}
 		}
-		source, err := factory(ctx)
 		if err != nil {
 			r.setDetail("摄像头不可用：" + err.Error())
 			if !sleepBackoff(ctx, attempt) {
@@ -903,10 +936,7 @@ func (r *run) readerLoop(ctx context.Context) {
 			r.latestJPEG = frame
 			r.seq++
 			r.lastFrameAt = now
-			r.frames = append(r.frames, frameSample{at: now, jpeg: frame})
-			if len(r.frames) > maxRecentFrames {
-				r.frames = r.frames[len(r.frames)-maxRecentFrames:]
-			}
+			r.frames = addSample(r.frames, frameSample{at: now, jpeg: frame})
 			r.mu.Unlock()
 		}
 		if ctx.Err() != nil {
@@ -915,6 +945,7 @@ func (r *run) readerLoop(ctx context.Context) {
 		detail := "摄像头取流中断，正在重连"
 		r.mu.Lock()
 		r.latestJPEG = nil
+		r.frames = nil
 		r.invalidate(r.manager.now(), detail)
 		r.mu.Unlock()
 		if tail := strings.TrimSpace(source.StderrTail()); tail != "" {
@@ -926,18 +957,6 @@ func (r *run) readerLoop(ctx context.Context) {
 		}
 		attempt++
 	}
-}
-
-// newSourceFactoryChecked resolves the factory once per reconnect attempt.
-func (m *Manager) newSourceFactoryChecked() (SourceFactory, error) {
-	m.mu.Lock()
-	settings := m.settings
-	factory := m.sourceFactory
-	m.mu.Unlock()
-	if factory != nil {
-		return factory, nil
-	}
-	return DefaultSourceFactory(settings.Source)
 }
 
 // analysisLoop analyzes the newest frame at a fixed pace.

@@ -32,6 +32,20 @@ var ErrCameraUnavailable = errors.New("摄像头不可用")
 // apart) while keeping memory at a few megabytes.
 const maxRecentFrames = 40
 
+// At 30 FPS a naive 40-frame window covers less than the 1.35 s needed
+// for login. Keep the preview at full speed but sample the login ring.
+func addSample(samples []frameSample, sample frameSample) []frameSample {
+	if n := len(samples); n > 0 && sample.at.Sub(samples[n-1].at) < 75*time.Millisecond {
+		return samples
+	}
+	samples = append(samples, sample)
+	if len(samples) > maxRecentFrames {
+		samples[0] = frameSample{}
+		samples = samples[1:]
+	}
+	return samples
+}
+
 // frameSample is one JPEG frame with its capture time.
 type frameSample struct {
 	at   time.Time
@@ -110,7 +124,7 @@ func (m *Manager) CameraStatus() CameraStatus {
 		status.Reason = "识别引擎未加载，服务端相机刷脸登录不可用"
 		return status
 	}
-	if _, err := m.newSourceFactory(settings.Source); err != nil {
+	if _, err := m.newSourceFactory(settings); err != nil {
 		status.Reason = err.Error()
 		return status
 	}
@@ -161,6 +175,8 @@ func (m *Manager) Latest() []byte {
 
 // CaptureFrames implements CameraProvider.
 func (m *Manager) CaptureFrames(ctx context.Context, count int, spacing time.Duration) ([][]byte, error) {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
 	if count <= 0 {
 		count = 1
 	}
@@ -178,9 +194,12 @@ func (m *Manager) CaptureFrames(ctx context.Context, count int, spacing time.Dur
 	m.mu.Lock()
 	running := m.run
 	m.mu.Unlock()
+	if running == nil {
+		running = m.preview
+	}
 	if running != nil {
 		// the guard already streams: only wait for enough history
-		if frames, ok := m.waitRecentFrames(ctx, count, spacing); ok {
+		if frames, ok := running.waitRecentFrames(ctx, count, spacing); ok {
 			return frames, nil
 		}
 		return nil, errors.New("摄像头画面尚未就绪，请稍后重试")
@@ -190,19 +209,14 @@ func (m *Manager) CaptureFrames(ctx context.Context, count int, spacing time.Dur
 }
 
 // waitRecentFrames waits until the running guard has enough spaced frames.
-func (m *Manager) waitRecentFrames(ctx context.Context, count int, spacing time.Duration) ([][]byte, bool) {
-	deadline := time.Now().Add(time.Duration(count-1)*spacing + 1500*time.Millisecond)
+func (instance *run) waitRecentFrames(ctx context.Context, count int, spacing time.Duration) ([][]byte, bool) {
+	period := time.Second / time.Duration(instance.manager.Settings().CameraConfig().OutputFPS)
+	deadline := time.Now().Add(time.Duration(count-1)*max(period, spacing) + 2*time.Second)
 	for {
-		m.mu.Lock()
-		instance := m.run
-		m.mu.Unlock()
-		if instance == nil {
-			return nil, false
-		}
 		instance.mu.Lock()
 		samples := append([]frameSample(nil), instance.frames...)
 		instance.mu.Unlock()
-		if frames := selectFrameSamples(samples, count, spacing); len(frames) == count {
+		if frames := selectFrameSamples(samples, count, spacing); len(frames) == count && instance.manager.now().Sub(samples[len(samples)-1].at) < 2*time.Second {
 			return frames, true
 		}
 		if time.Now().After(deadline) {
@@ -219,7 +233,7 @@ func (m *Manager) waitRecentFrames(ctx context.Context, count int, spacing time.
 // captureOnce opens the configured camera for one short session.
 func (m *Manager) captureOnce(ctx context.Context, count int, spacing time.Duration) ([][]byte, error) {
 	settings := m.Settings()
-	factory, err := m.newSourceFactory(settings.Source)
+	factory, err := m.newSourceFactory(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +243,13 @@ func (m *Manager) captureOnce(ctx context.Context, count int, spacing time.Durat
 	if err != nil {
 		return nil, fmt.Errorf("%w：%v", ErrCameraUnavailable, err)
 	}
-	timeout := time.NewTimer(time.Duration(count-1)*spacing + 3*time.Second)
+	defer func() {
+		cancel()
+		for range source.Frames() {
+		}
+	}()
+	period := time.Second / time.Duration(settings.CameraConfig().OutputFPS)
+	timeout := time.NewTimer(time.Duration(count-1)*max(period, spacing) + 3*time.Second)
 	defer timeout.Stop()
 	samples := make([]frameSample, 0, maxRecentFrames)
 	for {
@@ -238,10 +258,7 @@ func (m *Manager) captureOnce(ctx context.Context, count int, spacing time.Durat
 			if !open {
 				return nil, cameraSourceError(source.StderrTail())
 			}
-			samples = append(samples, frameSample{at: time.Now(), jpeg: frame})
-			if len(samples) > maxRecentFrames {
-				samples = samples[len(samples)-maxRecentFrames:]
-			}
+			samples = addSample(samples, frameSample{at: time.Now(), jpeg: frame})
 			if frames := selectFrameSamples(samples, count, spacing); len(frames) == count {
 				return frames, nil
 			}
