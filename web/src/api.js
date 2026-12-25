@@ -139,8 +139,14 @@ export const meApi = {
 }
 
 export const guardApi = {
-  status() {
-    return request('/api/v1/guard/status')
+  status(signal) {
+    return request('/api/v1/guard/status', {signal, cache: 'no-store'})
+  },
+  async frame(analysisID, signal) {
+    const path = `/api/v1/guard/frame${queryString({analysis_id: analysisID})}`
+    const response = await fetch(path, {signal, cache: 'no-store'})
+    if (!response.ok) throw new Error('未取得对应画面')
+    return response.blob()
   },
   sources() {
     return request('/api/v1/guard/sources')

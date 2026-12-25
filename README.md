@@ -230,25 +230,26 @@ How a lock happens:
 
 - in the default mode a trusted person disarms the guard, so a colleague
   passing behind you does not lock the screen;
-- absence triggers are presence-aware: an empty room locks after 触发延迟,
-  but while somebody is still in front of the camera — a face is detected, or
-  the scene keeps moving after the face was lost (e.g. a head turn) — the
-  delay is multiplied by 在场超时倍数 (default 2), and the screen additionally
-  stays unlocked for 授信宽限期 (default 10 s) after the last trusted face.
-  A brief head turn or a look down therefore does not lock the screen, while
-  an actually empty room still locks at the base delay. The stranger trigger
-  (出现未授信的人) always uses the base delay;
-- the guard is about the **person**, not just the face: the `no_known_face`
-  trigger fuses several signals into one "a trusted person is here" verdict.
-  A recognised face, active keyboard/mouse (below 活动门控 seconds, default
-  120), or an identity hold — a person still detected with a torso appearance
-  matching the last trusted owner within 身份保持期 seconds (default 300) —
-  all keep the screen unlocked, so looking down, turning away or reaching for
-  something does not lock it. An explicit stranger in view always wins: while
-  an unrecognised face is visible the screen locks even if somebody is typing.
-  The whole-body detector (YOLOX from opencv_zoo, Apache-2.0) and the torso
-  colour histogram are the first "person" signals; a re-identification model
-  can replace the histogram later without touching the decision logic;
+- for **trusted-person sessions**, select `no_known_face`, enable 人体检测
+  and 外貌一致性, and set 触发延迟 (e.g. 6 s). Only a trusted face starts a
+  session. YOLOX locates bodies; [ViT-Tiny ReID](https://huggingface.co/obendidi/reid-vit-tiny-ONNX)
+  compares them with up to 24 distinct, face-confirmed samples in memory.
+  Each comparison uses **prior** samples, not the current frame. A matching body
+  can maintain the session indefinitely, even with a bystander in view.
+  Keyboard activity, motion and an arbitrary body do not prove identity;
+- after a session starts, the first missing or inconclusive observation starts
+  **one** confirmation window. A trusted face or a sufficient match cancels
+  it. Otherwise the next analysis at or after the deadline requests a lock
+  (subject to cooldown). Returning after expiry requires a trusted face again.
+  The legacy presence multiplier and face grace apply to absence triggers
+  outside established sessions, not on top of this window. If the models are
+  unavailable only face recognition can confirm presence;
+- 当前画面 pairs boxes with the exact analyzed image. Scores are cosine
+  similarities, **not probabilities**. Missing values mean no comparison.
+  The lower threshold (80% of the configured threshold) distinguishes repeated
+  low scores from uncertain evidence; neither extends the deadline. Review the
+  last minute of scores and recent transitions to tune your camera. Similar
+  clothing and occlusion can cause mistakes. This feature never unlocks the OS;
 - when 闭眼时视为不在场 is enabled, a trusted face with closed eyes no longer
   counts as "a trusted person is present": combined with the
   「画面中没有授信的人」 trigger the screen locks after the configured delay,
@@ -286,10 +287,9 @@ stored in the database, so they survive restarts:
 | 闭眼时视为不在场 | 关闭 | treat a trusted face with closed eyes as "not present" (`guard_require_eyes_open`), so resting with eyes closed locks the screen; requires the eye-state model and an enabled engine |
 | 在场超时倍数 | `2` | multiply the absence delay while somebody is still present (`guard_present_multiplier`, 1-10; 1 disables the extension) |
 | 授信宽限期 | `10` s | keep the screen unlocked this long after the last trusted face (`guard_trusted_grace_seconds`, 0-120; 0 disables the grace) |
-| 活动门控 | `120` s | keyboard/mouse idle below this counts as "the trusted owner is present" (`guard_activity_seconds`; 0 disables). Active use never locks on a head turn |
-| 身份保持期 | `300` s | keep a recognised person trusted this long after the face leaves, while a person is detected and the appearance matches (`guard_identity_hold_seconds`; 0 disables) |
-| 人体检测 | on | detect whole bodies so the identity survives a face leaving the frame (`guard_person_detection`) |
-| 外观相似度阈值 | `0.6` | minimum torso-histogram similarity to keep treating the detected person as the same owner (`guard_appearance_threshold`) |
+| 人体检测 | on | locate bodies with YOLOX (`guard_person_detection`) |
+| 外貌一致性 | on | use face-confirmed ReID samples in `no_known_face` mode (`guard_person_reid`) |
+| 外貌相似度阈值 | `0.5` | minimum cosine similarity for a body match (`guard_reid_threshold`, above 0 and at most 1) |
 | 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
 | 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
 
