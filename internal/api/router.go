@@ -121,6 +121,9 @@ func sessionAuth(deps Deps, next *http.ServeMux) http.Handler {
 			writeError(w, http.StatusForbidden, "需要管理员权限")
 			return
 		}
+		if user.Role == auth.AdminRole {
+			r = r.WithContext(store.WithBindingAdmin(r.Context()))
+		}
 		next.ServeHTTP(w, r)
 	})
 }

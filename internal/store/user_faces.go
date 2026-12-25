@@ -19,9 +19,8 @@ type UserFace struct {
 	CreatedAt     string  `json:"created_at"`
 
 	// Embedding is the little-endian float32 blob; never serialized.
-	Embedding []byte `json:"-"`
-	// Username is only set by AllUserFaces (login matching); internal.
-	Username string `json:"-"`
+	Embedding  []byte `json:"-"`
+	EmployeeID int64  `json:"-"` // zero for a personal sample
 }
 
 // UserFaceEnrollment carries what the engine produced for one sample.
@@ -54,12 +53,17 @@ func (s *Store) AddUserFace(ctx context.Context, userID int64, enrollment UserFa
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO user_faces
 		    (user_id, embedding, embedding_dim, image, image_mime_type, model_version, quality_score, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_employees WHERE user_id=?)`,
 		userID, embedding, len(enrollment.Embedding), enrollment.Image,
 		enrollment.ImageMimeType, enrollment.ModelVersion,
-		enrollment.QualityScore, utcNow())
+		enrollment.QualityScore, utcNow(), userID)
 	if err != nil {
 		return nil, err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if count == 0 {
+		return nil, ErrBoundFace
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
@@ -103,13 +107,7 @@ func (s *Store) ListUserFaces(ctx context.Context, userID int64) ([]UserFace, er
 
 // AllUserFaces loads every sample of enabled accounts for face login.
 func (s *Store) AllUserFaces(ctx context.Context) ([]UserFace, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT f.id, f.user_id, f.embedding, f.embedding_dim, f.image, f.image_mime_type,
-		       f.model_version, f.quality_score, f.created_at, u.username
-		FROM user_faces f
-		JOIN users u ON u.id = f.user_id
-		WHERE u.enabled = 1
-		ORDER BY f.id`)
+	rows, err := s.db.QueryContext(ctx, loginFaces)
 	if err != nil {
 		return nil, err
 	}
@@ -117,18 +115,9 @@ func (s *Store) AllUserFaces(ctx context.Context) ([]UserFace, error) {
 	var faces []UserFace
 	for rows.Next() {
 		var face UserFace
-		var embedding, image []byte
-		var mimeType sql.NullString
-		var quality sql.NullFloat64
-		if err := rows.Scan(&face.ID, &face.UserID, &embedding, &face.EmbeddingDim,
-			&image, &mimeType, &face.ModelVersion, &quality, &face.CreatedAt,
-			&face.Username); err != nil {
+		if err := rows.Scan(&face.ID, &face.UserID, &face.EmployeeID, &face.Embedding, &face.EmbeddingDim, &face.ModelVersion); err != nil {
 			return nil, err
 		}
-		face.Embedding = embedding
-		face.HasImage = len(image) > 0
-		face.ImageMimeType = mimeType.String
-		face.QualityScore = quality.Float64
 		faces = append(faces, face)
 	}
 	return faces, rows.Err()
@@ -137,7 +126,7 @@ func (s *Store) AllUserFaces(ctx context.Context) ([]UserFace, error) {
 // DeleteUserFace removes one sample of the account.
 func (s *Store) DeleteUserFace(ctx context.Context, userID, id int64) error {
 	result, err := s.db.ExecContext(ctx,
-		"DELETE FROM user_faces WHERE id = ? AND user_id = ?", id, userID)
+		"DELETE FROM user_faces WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM account_employees WHERE user_id=?)", id, userID, userID)
 	if err != nil {
 		return err
 	}

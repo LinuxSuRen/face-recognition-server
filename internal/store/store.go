@@ -201,6 +201,10 @@ CREATE TABLE IF NOT EXISTS user_faces (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_user_faces_user_id ON user_faces(user_id);
+CREATE TABLE IF NOT EXISTS account_employees (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    employee_id INTEGER NOT NULL UNIQUE REFERENCES employees(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS login_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -452,9 +456,9 @@ func (s *Store) UpdateEmployee(ctx context.Context, id int64, update EmployeeUpd
 		return s.GetEmployee(ctx, id)
 	}
 	assignments = append(assignments, "updated_at = ?")
-	args = append(args, utcNow(), id)
+	args = append(args, utcNow(), id, IsBindingAdmin(ctx), id)
 	result, err := s.db.ExecContext(ctx,
-		"UPDATE employees SET "+strings.Join(assignments, ", ")+" WHERE id = ?", args...)
+		"UPDATE employees SET "+strings.Join(assignments, ", ")+" WHERE id = ?"+editableEmployee, args...)
 	if err != nil {
 		return nil, mapEmployeeError(err)
 	}
@@ -470,7 +474,7 @@ func (s *Store) UpdateEmployee(ctx context.Context, id int64, update EmployeeUpd
 
 // DeleteEmployee removes the profile; templates cascade.
 func (s *Store) DeleteEmployee(ctx context.Context, id int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM employees WHERE id = ?", id)
+	result, err := s.db.ExecContext(ctx, "DELETE FROM employees WHERE id = ?"+editableEmployee, id, IsBindingAdmin(ctx), id)
 	if err != nil {
 		return err
 	}
@@ -508,11 +512,16 @@ func (s *Store) AddTemplate(ctx context.Context, employeeID int64, enrollment En
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO face_templates
 		    (employee_id, embedding, embedding_dim, image, image_mime_type, model_version, quality_score, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE 1`+editableEmployee,
 		employeeID, embedding, len(enrollment.Embedding), enrollment.Image,
-		enrollment.ImageMimeType, enrollment.ModelVersion, enrollment.QualityScore, utcNow())
+		enrollment.ImageMimeType, enrollment.ModelVersion, enrollment.QualityScore, utcNow(), IsBindingAdmin(ctx), employeeID)
 	if err != nil {
 		return nil, err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if count == 0 {
+		return nil, ErrBoundFace
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
@@ -577,7 +586,7 @@ func scanTemplates(rows *sql.Rows) ([]Template, error) {
 // DeleteTemplate removes one sample of the employee.
 func (s *Store) DeleteTemplate(ctx context.Context, employeeID, templateID int64) error {
 	result, err := s.db.ExecContext(ctx,
-		"DELETE FROM face_templates WHERE id = ? AND employee_id = ?", templateID, employeeID)
+		"DELETE FROM face_templates WHERE id = ? AND employee_id = ?"+editableEmployee, templateID, employeeID, IsBindingAdmin(ctx), employeeID)
 	if err != nil {
 		return err
 	}

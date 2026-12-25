@@ -49,6 +49,8 @@ func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("DELETE /api/v1/me/faces/{id}", api.deleteMyFace)
 
 	mux.HandleFunc("GET /api/v1/users", api.listUsers)
+	mux.HandleFunc("GET /api/v1/users/eligible-employees", api.eligibleEmployees)
+	mux.HandleFunc("PUT /api/v1/users/{id}/employee", api.bindEmployee)
 	mux.HandleFunc("POST /api/v1/users", api.createUser)
 	mux.HandleFunc("PATCH /api/v1/users/{id}", api.updateUser)
 
@@ -297,8 +299,19 @@ func (api *authAPI) listMyFaces(w http.ResponseWriter, r *http.Request) {
 	if faces == nil {
 		faces = []store.UserFace{}
 	}
-	writeJSON(w, http.StatusOK, PageResponse{
-		Data: faces, Page: 1, Total: len(faces), PageSize: MaxPageSize,
+	employee, err := api.deps.Store.BoundEmployee(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, 500, "读取关联员工失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		PageResponse
+		Employee *store.BoundEmployee `json:"employee"`
+		CanBind  bool                 `json:"can_bind"`
+		UserID   int64                `json:"user_id"`
+	}{
+		PageResponse: PageResponse{Data: faces, Page: 1, Total: len(faces), PageSize: MaxPageSize},
+		Employee:     employee, CanBind: api.deps.AuthEnabled && user.Role == auth.AdminRole, UserID: user.ID,
 	})
 }
 
@@ -340,6 +353,10 @@ func (api *authAPI) addMyFace(w http.ResponseWriter, r *http.Request) {
 		Image:         upload.Content,
 		ImageMimeType: upload.ContentType,
 	})
+	if errors.Is(err, store.ErrBoundFace) {
+		writeError(w, 409, "账号已关联员工，请先解除关联再录入个人样本")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存人脸样本失败")
 		return

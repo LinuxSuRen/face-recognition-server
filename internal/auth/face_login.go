@@ -35,17 +35,17 @@ func (s *Service) FaceLogin(ctx context.Context, image *engine.Image,
 	if err != nil {
 		return "", nil, 0, err
 	}
-	bestUser := int64(0)
+	var best store.UserFace
 	bestScore := math.Inf(-1)
 	matched := false
 	for _, face := range bound {
-		if face.EmbeddingDim == 0 || face.Embedding == nil {
+		if face.EmbeddingDim == 0 || face.Embedding == nil || (face.EmployeeID != 0 && face.ModelVersion != eng.ModelVersion()) {
 			continue
 		}
 		score := maxCosine(faces[0].Embedding, face.Embedding)
 		if score > bestScore {
 			bestScore = score
-			bestUser = face.UserID
+			best = face
 			matched = true
 		}
 	}
@@ -55,12 +55,17 @@ func (s *Service) FaceLogin(ctx context.Context, image *engine.Image,
 	if bestScore < knownThreshold {
 		return "", nil, bestScore, ErrFaceNotMatched
 	}
-	user, err := s.Store.GetUser(ctx, bestUser)
+	user, err := s.Store.GetUser(ctx, best.UserID)
 	if err != nil || !user.Enabled {
 		return "", nil, bestScore, ErrFaceNotMatched
 	}
-	token, err := s.CreateSessionForUser(ctx, user.ID)
+	token, hash, err := newToken()
 	if err != nil {
+		return "", nil, bestScore, err
+	}
+	if err := s.Store.CreateFaceSession(ctx, hash, best, SessionLifetime); errors.Is(err, store.ErrNotFound) {
+		return "", nil, bestScore, ErrFaceNotMatched
+	} else if err != nil {
 		return "", nil, bestScore, err
 	}
 	return token, user, bestScore, nil

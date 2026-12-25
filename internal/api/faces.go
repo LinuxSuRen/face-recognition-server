@@ -492,6 +492,8 @@ const engineUnavailableDetail = "face recognition engine is not loaded"
 
 func (api *facesAPI) writeStoreError(w http.ResponseWriter, err error, notFoundDetail string) {
 	switch {
+	case errors.Is(err, store.ErrBoundFace):
+		writeError(w, http.StatusForbidden, "该员工已关联登录账号，仅管理员可维护样本")
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, notFoundDetail)
 	case errors.Is(err, store.ErrDuplicateEmployeeNo):

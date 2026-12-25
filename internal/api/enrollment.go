@@ -56,14 +56,15 @@ type enrollmentController struct {
 	minInterval   time.Duration
 	maxSimilarity float64
 
-	mu          sync.Mutex
-	status      string // waiting_for_face | awaiting_confirmation | collecting | complete | error
-	confirmed   bool
-	candidate   *enrollmentCandidate
-	savedCount  int
-	saved       [][]float32
-	lastAttempt time.Time
-	hint        string
+	mu             sync.Mutex
+	status         string // waiting_for_face | awaiting_confirmation | collecting | complete | error
+	confirmed      bool
+	adminConfirmed bool // only an admin-confirmed stream may update login credentials
+	candidate      *enrollmentCandidate
+	savedCount     int
+	saved          [][]float32
+	lastAttempt    time.Time
+	hint           string
 }
 
 func newEnrollmentController(faces *facesAPI, employeeID int64, stop func()) *enrollmentController {
@@ -113,6 +114,7 @@ func (c *enrollmentController) confirm(ctx context.Context) (map[string]any, err
 	c.mu.Lock()
 	c.candidate = nil
 	c.confirmed = true
+	c.adminConfirmed = store.IsBindingAdmin(ctx)
 	c.savedCount = 1
 	c.lastAttempt = time.Now()
 	if c.savedCount >= c.target {
@@ -207,6 +209,9 @@ func (c *enrollmentController) analyze(ctx context.Context, img *engine.Image, j
 		payload["enrollment"] = c.snapshotLocked()
 		c.mu.Unlock()
 		return payload, nil
+	}
+	if c.adminConfirmed {
+		ctx = store.WithBindingAdmin(ctx)
 	}
 	c.mu.Unlock()
 
