@@ -116,13 +116,15 @@ all — the loader discovers `./onnxruntime-lib/`,
 `third_party/onnxruntime-*/lib/`, the directory next to the binary and the
 system library directories, and the error banner lists every path it tried.
 
-The first boot also downloads the three ONNX models (~39 MB total) into
-`FACE_RECOGNITION_MODELS` (`./models`), verified against pinned SHA-256
-digests: YuNet and SFace from the Apache-2.0 OpenCV Zoo, plus the 46 KB
-`open_closed_eye.onnx` eye-state classifier from the Apache-2.0 OpenVINO Open
-Model Zoo (open-closed-eye-0001, trained on the MRL Eye Dataset; its softmax
-output is [closed, open]). For an air-gapped or pre-warmed deployment fetch
-them ahead of time and keep auto download off:
+The first boot downloads the ONNX models (~97 MB total) into
+`FACE_RECOGNITION_MODELS` (`./models`) **in the background** — the server
+starts immediately and the 模型下载 page reports each file's progress, error
+and on-disk path, verified against pinned SHA-256 digests: YuNet, SFace and
+YOLOX from the Apache-2.0 OpenCV Zoo, `open_closed_eye.onnx` from the
+Apache-2.0 OpenVINO Open Model Zoo, and the ViT-Tiny person re-identification
+model. Once the download finishes the inference engine lights up without a
+restart. For an air-gapped or pre-warmed deployment fetch them ahead of time
+and keep auto download off:
 
 ```bash
 ./scripts/download-models.sh          # or scripts/download-models.ps1
@@ -573,6 +575,7 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/rtsp/sessions/{id}/events` | SSE: state + analyzed frames |
 | POST | `/api/v1/rtsp/sessions/{id}/confirm` | confirm the first enrollment face |
 | DELETE | `/api/v1/rtsp/sessions/{id}` | stop the session |
+| GET | `/api/v1/models/status` | background model download progress, errors and paths (logged-in) |
 | GET | `/api/v1/guard/status` | screen guard state, camera verdict, configuration (admin) |
 | PUT | `/api/v1/guard/configuration` | enable/disable, video source, delay, cooldown (admin) |
 | POST | `/api/v1/guard/lock` | lock the screen now — the test button (admin) |

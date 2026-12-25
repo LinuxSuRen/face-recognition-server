@@ -13,6 +13,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/httpui"
+	"github.com/LinuxSuRen/face-recognition-server/internal/models"
 	"github.com/LinuxSuRen/face-recognition-server/internal/rtsp"
 	"github.com/LinuxSuRen/face-recognition-server/internal/secureweb"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -46,6 +47,9 @@ type Deps struct {
 	OIDC auth.OIDCConfig
 	// SessionUser resolves the current user from the request cookie.
 	SessionUser func(r *http.Request) *store.User
+	// Models reports the background model download progress; nil disables the
+	// status endpoint.
+	Models *models.Downloader
 }
 
 // version is reported on /healthz; main overrides it via SetVersion at
@@ -98,6 +102,7 @@ func NewRouter(deps Deps) http.Handler {
 	registerGuardRoutes(mux, deps)
 	registerAuthRoutes(mux, deps)
 	registerHTTPS(mux, deps)
+	registerModelsRoutes(mux, deps.Models)
 	mux.HandleFunc("/", spaHandler(deps))
 	return httpsGate(deps.HTTPS, sessionAuth(deps, mux))
 }
@@ -158,12 +163,12 @@ func isAdminOnlyPath(path string) bool {
 func healthz(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		status := "ok"
-		engineState := map[string]any{"ready": deps.Engine != nil}
-		if deps.Engine != nil {
+		engineState := map[string]any{"ready": engineReady(deps.Engine)}
+		if engineReady(deps.Engine) {
 			engineState["model_version"] = deps.Engine.ModelVersion()
 		} else {
 			status = "degraded"
-			reason := deps.EngineError
+			reason := engineReasonOf(deps.Engine, deps.EngineError)
 			if reason == "" {
 				reason = "no_cgo_build"
 			}

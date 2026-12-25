@@ -135,7 +135,7 @@ func (c *enrollmentController) confirm(ctx context.Context) (map[string]any, err
 
 // analyze implements rtsp.Analyzer for enrollment sessions.
 func (c *enrollmentController) analyze(ctx context.Context, img *engine.Image, jpeg []byte) (any, error) {
-	if c.faces.engine == nil {
+	if !engineReady(c.faces.engine) {
 		return nil, errors.New(engineUnavailableDetail)
 	}
 	faces, err := c.faces.engine.Extract(img)

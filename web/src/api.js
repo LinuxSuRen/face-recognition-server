@@ -208,3 +208,9 @@ export const authApi = {
     return request('/api/v1/auth/face-login/capture', {method: 'POST', signal})
   },
 }
+
+export const modelsApi = {
+  status(signal) {
+    return request('/api/v1/models/status', {signal, cache: 'no-store'})
+  },
+}

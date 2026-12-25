@@ -188,7 +188,7 @@ func (api *facesAPI) addSample(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	if api.engine == nil {
+	if !engineReady(api.engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -337,7 +337,7 @@ func (api *facesAPI) recognize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	if api.engine == nil {
+	if !engineReady(api.engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -358,7 +358,7 @@ func (api *facesAPI) recognize(w http.ResponseWriter, r *http.Request) {
 // analyze runs extraction plus matching for one image; it backs both the
 // recognize endpoint and the RTSP live sessions.
 func (api *facesAPI) analyze(ctx context.Context, img *engine.Image) (map[string]any, error) {
-	if api.engine == nil {
+	if !engineReady(api.engine) {
 		return nil, errors.New(engineUnavailableDetail)
 	}
 	faces, err := api.engine.Extract(img)

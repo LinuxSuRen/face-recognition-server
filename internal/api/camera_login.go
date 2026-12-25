@@ -139,7 +139,7 @@ func (api *authAPI) faceLoginCapture(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "服务端摄像头刷脸登录仅限本机访问")
 		return
 	}
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}

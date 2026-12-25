@@ -61,29 +61,14 @@ func main() {
 	}
 	defer faceStore.Close()
 
-	// fetch the ONNX models on a fresh checkout so the engine does not start
-	// in the degraded models_missing state
-	if missing := models.Missing(cfg.ModelsDir); len(missing) > 0 {
-		if cfg.ModelsAutoDownload {
-			logger.Info("[server] downloading missing models",
-				"dir", cfg.ModelsDir, "count", len(missing))
-			if downloadErr := models.Ensure(ctx, cfg.ModelsDir, logger); downloadErr != nil {
-				logger.Warn("[server] model download failed",
-					"dir", cfg.ModelsDir, "error", downloadErr,
-					"hint", "运行 scripts/download-models.sh 手动下载，或用 FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD=disabled 关闭自动下载")
-			}
-		} else {
-			logger.Warn("[server] models missing and auto download disabled", "dir", cfg.ModelsDir)
-		}
-	}
-
-	faceEngine, err := engine.New(engine.Options{
+	engineOptions := engine.Options{
 		DetectorPath:       filepath.Join(cfg.ModelsDir, models.DetectorFile),
 		RecognizerPath:     filepath.Join(cfg.ModelsDir, models.RecognizerFile),
 		EyeStatePath:       filepath.Join(cfg.ModelsDir, models.EyeStateFile),
 		PersonDetectorPath: filepath.Join(cfg.ModelsDir, models.PersonDetectorFile),
 		PersonReidPath:     filepath.Join(cfg.ModelsDir, models.PersonReidFile),
-	})
+	}
+	faceEngine, err := engine.New(engineOptions)
 	engineReason := ""
 	if err != nil {
 		// Degraded mode: the UI and profile management stay available.
@@ -91,9 +76,45 @@ func main() {
 		logger.Warn("[server] inference engine unavailable",
 			"reason", engineReason, "error", err)
 	} else {
-		defer faceEngine.Close()
 		logger.Info("[server] inference engine ready",
 			"model_version", faceEngine.ModelVersion())
+	}
+	// the holder lets a background model download light the engine up later
+	// without restarting the process
+	engineHolder := engine.NewHolder(faceEngine, engineReason)
+	if faceEngine != nil {
+		defer engineHolder.Close()
+	}
+
+	// Model download is a background job: the server starts immediately and
+	// the UI follows progress through the downloader.
+	downloader := models.NewDownloader(cfg.ModelsDir, logger)
+	if cfg.ModelsAutoDownload {
+		if snapshot := downloader.Snapshot(); snapshot.Status != models.StatusReady {
+			downloader.Start(ctx)
+			go func() {
+				<-downloader.Done()
+				if snapshot := downloader.Snapshot(); snapshot.Status == models.StatusReady {
+					logger.Info("[models] download finished", "dir", cfg.ModelsDir)
+					if !engineHolder.Available() && engineReason == "models_missing" {
+						reloaded, reloadErr := engine.New(engineOptions)
+						if reloadErr != nil {
+							logger.Warn("[server] engine still unavailable after model download",
+								"reason", classifyEngineError(reloadErr), "error", reloadErr)
+						} else {
+							engineHolder.Set(reloaded, "")
+							logger.Info("[server] inference engine ready after model download",
+								"model_version", reloaded.ModelVersion())
+						}
+					}
+				} else {
+					logger.Warn("[models] download finished with errors", "error", snapshot.Error)
+				}
+			}()
+		}
+	} else {
+		downloader.Disable()
+		logger.Warn("[server] model auto download disabled", "dir", cfg.ModelsDir)
 	}
 
 	rtspManager := rtsp.NewManager(4)
@@ -101,7 +122,7 @@ func main() {
 
 	// local screen guard: an optional background camera watcher that locks
 	// the desktop when an unknown person stays in front of the lens
-	guardManager := newGuardManager(logger, faceStore, faceEngine, cfg)
+	guardManager := newGuardManager(logger, faceStore, engineHolder, cfg)
 	defer guardManager.Stop()
 	guardSettings := guardManager.Settings()
 	if guardSettings.Enabled {
@@ -129,8 +150,9 @@ func main() {
 			Config:      cfg,
 			Logger:      logger,
 			Store:       faceStore,
-			Engine:      faceEngine,
+			Engine:      engineHolder,
 			EngineError: engineReason,
+			Models:      downloader,
 			RTSP:        rtspManager,
 			Guard:       guardManager,
 			AuthEnabled: authEnabled,
@@ -209,6 +231,12 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 		Locker:            locker,
 		Waker:             waker,
 		EyesOpenSupported: eyesOpenSupported,
+		EngineReady: func() bool {
+			if holder, ok := faceEngine.(*engine.Holder); ok {
+				return holder.Available()
+			}
+			return faceEngine != nil
+		},
 		RecordEvent: func(ctx context.Context, event guard.Event) error {
 			_, recordErr := faces.CreateGuardEvent(ctx, store.GuardEventInput{
 				Kind:           event.Kind,

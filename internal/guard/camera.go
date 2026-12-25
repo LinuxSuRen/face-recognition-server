@@ -120,7 +120,7 @@ func (m *Manager) CameraStatus() CameraStatus {
 		status.Reason = "当前视频源不是本机摄像头，服务端相机刷脸登录不可用"
 		return status
 	}
-	if m.analyzer == nil {
+	if !m.engineReady() {
 		status.Reason = "识别引擎未加载，服务端相机刷脸登录不可用"
 		return status
 	}
@@ -187,7 +187,7 @@ func (m *Manager) CaptureFrames(ctx context.Context, count int, spacing time.Dur
 	if SourceKindOf(settings.Source) != SourceKindCamera {
 		return nil, ErrCameraSelfTest
 	}
-	if m.analyzer == nil {
+	if !m.engineReady() {
 		return nil, ErrCameraUnavailable
 	}
 
