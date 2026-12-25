@@ -203,6 +203,26 @@ release in one go.
 > this binding requests. Use the Linux container or a newer machine for local
 > inference there.
 
+## Face login from a phone or another computer
+
+Open the login page in the device's browser. **人脸登录** uses that device's
+camera (front camera preferred on phones); recognition runs on the server.
+A LAN address such as `http://192.168.1.100:8080` is **not** a secure context
+for browser capture. Use trusted HTTPS, not a certificate warning bypass.
+
+1. Sign in as an admin on the server via `localhost`. Under **系统管理 → HTTPS**,
+   enable HTTPS (off by default, port `8443`). Include the LAN IP or DNS name
+   clients will use. Docker users must also publish `-p 8443:8443`.
+2. Use a trusted custom certificate or the built-in local CA. For the latter,
+   compare the downloaded root's SHA-256 fingerprint with the value shown on
+   the server's local admin page **before** trusting it. Trust extends beyond
+   this site. Never distribute a private key.
+3. Open the HTTPS URL or scan its QR code, confirm there is no certificate
+   warning, and allow camera access. Test HTTPS before turning off HTTP access.
+
+See [HTTPS setup, certificate installation and removal (中文)](docs/https.md)
+for mobile and desktop instructions, custom PEM files and troubleshooting.
+
 ## Server camera settings
 
 On Linux, open **系统管理 → 服务器摄像头** as an administrator. The server
@@ -427,13 +447,14 @@ A UVC camera usually allows only one streaming process. While the guard owns
 login. The login page therefore reuses the guard's stream:
 
 - `GET /api/v1/auth/camera` reports whether the server camera is usable for
-  this client (`allowed`, `available`, `owner`, `reason`);
-- when it is, 人脸登录 asks the server to capture and verify the face
+  this client (`local`, `allowed`, `available`, `owner`, `reason`);
+- on a direct loopback connection with the server camera available, Auto
+  asks the server to capture and verify the face
   (`POST /api/v1/auth/face-login/capture`) instead of calling
   `getUserMedia`, with a live preview from `GET /api/v1/auth/camera/frame`;
-- otherwise — remote client, still-picture self-test source, camera busy or
-  engine missing — the page falls back to the browser camera, so nothing
-  regresses for remote users;
+- otherwise Auto uses the browser camera. You can also choose the current
+  device manually. The login page only offers the server camera on loopback,
+  even if the API allow list below is wider;
 - passive liveness uses four frames spread over ~1.35 s taken from the
   guard's ring buffer, so the multi-frame check keeps working too.
 
@@ -540,6 +561,10 @@ All list endpoints share the pagination contract
 | GET | `/api/v1/guard/events/{id}/image` | frame snapshot of one event (admin) |
 | POST | `/api/v1/guard/wake` | wake the display now (the 立即测试点亮 button; admin) |
 | GET | `/api/v1/auth/camera` | server-camera availability for face login (public, loopback by default) |
+| GET | `/api/v1/auth/https` | HTTPS availability and certificate names (public) |
+| GET | `/api/v1/auth/https/ca.crt` | local CA public root in DER format, when available |
+| GET / PUT | `/api/v1/https/settings` | HTTPS status and configuration (admin) |
+| GET | `/api/v1/https/qr` | QR code for a configured HTTPS URL (admin) |
 | GET | `/api/v1/auth/camera/frame` | newest guarded frame as the login preview (public, same scope) |
 | POST | `/api/v1/auth/face-login/capture` | capture from the server camera → session cookie (public, same scope) |
 
