@@ -150,7 +150,7 @@ const stateClass = computed(() => {
 const decisionRows = computed(() => {
   if (!status.enabled || !status.running) return []
   const personCount = (status.persons || []).length
-  const similarity = status.session_active && status.reid_similarity >= 0
+  const similarity = status.session_active && status.reid_similarity > 0
     ? `${(status.reid_similarity * 100).toFixed(0)}%`
     : '—'
   return [
@@ -160,6 +160,23 @@ const decisionRows = computed(() => {
     {label: '外貌相似度', value: similarity},
     {label: '结论', value: status.trusted_present ? '受信人在场，不锁屏' : '无受信人在场，计时锁定', highlight: true},
   ]
+})
+
+// reidSimilarityText renders the live body-vs-session similarity, or a dash
+// when there is no session or no body to compare.
+const reidSimilarityText = computed(() => {
+  if (!status.session_active || status.reid_similarity < 0) return '—'
+  return `${(status.reid_similarity * 100).toFixed(0)}%`
+})
+
+// reidVerdictText explains the re-identification decision step by step.
+const reidVerdictText = computed(() => {
+  if (!status.session_active) return '尚未识别到受信人，无法比对'
+  if (status.known_faces > 0) return '正脸在场，无需依赖外貌比对'
+  if (!status.persons || !status.persons.length) return '身体已离开画面，准备锁定'
+  if (status.reid_similarity < 0) return '正在比对…'
+  if (status.reid_similarity >= (status.reid_threshold || 0.5)) return '外貌一致：还是同一个人'
+  return '外貌不一致：疑似换人'
 })
 
 const sourceHint = computed(() => {
@@ -740,6 +757,12 @@ onUnmounted(() => {
           <p class="muted">
             员工 {{ status.known_faces }} · 陌生人 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}
           </p>
+          <div class="reid-status">
+            <p class="muted">会话：{{ status.session_active ? (status.trusted_name || '受信人') : '未建立' }}</p>
+            <p class="muted">身体检测：{{ (status.persons || []).length }} 人</p>
+            <p class="muted">外貌相似度：{{ reidSimilarityText }}（阈值 {{ ((status.reid_threshold || 0.5) * 100).toFixed(0) }}%）</p>
+            <p :class="reidVerdictText.includes('换人') || reidVerdictText.includes('离开') ? 'warning' : 'muted'">判定：{{ reidVerdictText }}</p>
+          </div>
           <p v-if="status.triggering" class="warning">
             已连续触发「{{ triggerText }}」<template v-if="status.triggering_since">（自 {{ status.triggering_since }} 起）</template>，达到触发延迟后会立即锁屏。
           </p>
@@ -911,6 +934,17 @@ onUnmounted(() => {
 
 .decision-highlight {
   font-weight: 600;
+}
+
+.reid-status {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.reid-status p {
+  margin: 3px 0;
 }
 
 .actions {

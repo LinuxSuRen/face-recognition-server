@@ -211,13 +211,21 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		a.recordSession(now, identityName, a.embedIdentity(img, identityFace, persons))
 	}
 
+	// Compute the body-vs-session appearance similarity every frame (even
+	// while a face is in view) so the UI can show the re-identification
+	// decision as it happens, not only when the face is hidden.
+	reidSimilarity := -1.0
+	if settings.PersonReid && a.reidProvider != nil && a.reidProvider.PersonReidSupported() &&
+		a.hasSession() && len(persons) > 0 {
+		reidSimilarity = a.bestPersonMatch(img, persons)
+	}
+
 	// Maintain the session. A trusted awake face is present by definition.
 	// Otherwise, while the body is still in frame, the session keeps trust if
 	// its appearance matches the recorded one (or re-identification is
 	// disabled). A stranger's face in the frame does not end the session — the
 	// guard only cares whether the trusted person is present.
 	trustedPresent := false
-	reidSimilarity := 0.0
 	switch {
 	case trustedAwake:
 		trustedPresent = true
@@ -228,15 +236,11 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		if !settings.PersonReid || a.reidProvider == nil || !a.reidProvider.PersonReidSupported() {
 			// re-identification disabled: any body keeps the trust
 			trustedPresent = true
+		} else if reidSimilarity >= settings.ReidThreshold {
+			trustedPresent = true
 		} else {
-			best := a.bestPersonMatch(img, persons)
-			reidSimilarity = best
-			if best >= settings.ReidThreshold {
-				trustedPresent = true
-			} else {
-				// somebody else took the seat: drop the session
-				a.endSession()
-			}
+			// somebody else took the seat: drop the session
+			a.endSession()
 		}
 	}
 	verdict.TrustedPresent = trustedPresent
