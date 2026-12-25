@@ -144,6 +144,7 @@ func isAdminOnlyPath(path string) bool {
 		strings.HasPrefix(path, "/api/v1/tokens") ||
 		strings.HasPrefix(path, "/api/v1/settings") ||
 		strings.HasPrefix(path, "/api/v1/guard") ||
+		strings.HasPrefix(path, "/api/v1/camera/") ||
 		strings.HasPrefix(path, "/api/v1/login-events")
 }
 

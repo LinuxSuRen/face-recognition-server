@@ -25,7 +25,7 @@ type SourceOption struct {
 // dropdown when discovery finds nothing.
 func AvailableSources(current string) []SourceOption {
 	current = strings.TrimSpace(current)
-	options := discoverCameras()
+	options := CameraDevices()
 	if current == "" || containsSource(options, current) {
 		return options
 	}

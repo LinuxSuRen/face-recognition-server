@@ -203,6 +203,27 @@ release in one go.
 > this binding requests. Use the Linux container or a newer machine for local
 > inference there.
 
+## Server camera settings
+
+On Linux, open **系统管理 → 服务器摄像头** as an administrator. The server
+needs `ffmpeg` and access to a V4L2 capture node. Refresh reads the driver's
+current mode without opening a stream. This is not a measured inference rate.
+
+- All three input selectors on Auto preserve the original driver defaults.
+  For a 720p USB camera, try **1280 × 720 / MJPG / 25 FPS** when listed.
+  Selecting just the resolution prefers MJPG and 25 FPS where available.
+  YUYV can have a lower FPS limit at the same resolution.
+- Output FPS (1–30, default 10) controls JPEG delivery, not the analysis
+  interval. Choose a value no higher than the camera's capture rate.
+- **保存并应用** reopens the camera and checks a decoded frame against the
+  driver before saving. On failure the previous configuration is retained
+  and an active guard is restarted. No server restart is needed.
+- The guard, server-side face login and **实时识别 → 服务端摄像头** share
+  the capture device. With the guard off, preview releases it after four
+  seconds without requests. Browser cameras and RTSP are independent. A
+  still-image guard source is unchanged until you explicitly apply a camera.
+  Changing sources from the guard page resets device-specific parameters.
+
 ## Screen guard (auto-lock)
 
 屏幕守护 watches one local camera in the background and locks the desktop

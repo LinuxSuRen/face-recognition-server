@@ -1,11 +1,12 @@
 <script setup>
 import {computed, nextTick, onMounted, onUnmounted, reactive, ref, watch} from 'vue'
-import {facesApi, rtspApi} from '../api'
+import {adminApi, cameraApi, facesApi, rtspApi} from '../api'
 import {faceReasonText, formatScore, friendlyError} from '../errors'
 
-// sourceMode: 'rtsp' (server-side pull + SSE) or 'camera' (browser capture
-// feeding the recognize endpoint frame by frame)
+// Only RTSP uses SSE and enrollment. Both camera sources recognize one JPEG at a time.
 const sourceMode = ref('rtsp')
+const isAdmin = ref(false)
+const overlay = ref(null)
 const configuration = reactive({url: '', transport: 'tcp', configured: false, loaded: false})
 const session = reactive({id: null, status: 'idle', detail: ''})
 const faces = ref([])
@@ -13,6 +14,9 @@ const summary = ref(null)
 const frameUrl = ref('')
 const notice = ref('')
 let source = null
+let sessionGeneration = 0
+let noticeTimer
+let disposed = false
 
 const mode = ref('recognize')
 const employees = ref([])
@@ -22,25 +26,36 @@ const enrollment = reactive({state: '', saved_count: 0, target_samples: 5, candi
 const enrollReady = computed(() => mode.value === 'enroll' && employeeId.value)
 
 // ---- camera state ----
-const camera = reactive({running: false, starting: false, error: '', devices: [], deviceId: '', fps: 0})
+const camera = reactive({running: false, starting: false, error: '', devices: [], deviceId: '', size: ''})
 const cameraVideo = ref(null)
 let cameraStream = null
 let cameraTimer = null
-let cameraBusy = false
+let cameraRun = null
 
 function setNotice(text) {
+  if (disposed) return
+  clearTimeout(noticeTimer)
   notice.value = text
-  if (text) setTimeout(() => (notice.value === text ? (notice.value = '') : null), 5000)
+  if (text) noticeTimer = setTimeout(() => (notice.value = ''), 5000)
 }
 
 watch(sourceMode, (value) => {
-  if (value === 'camera') {
+  stopCamera()
+  frameUrl.value = ''
+  if (value !== 'rtsp') {
     mode.value = 'recognize' // enrollment is the RTSP flow
     stopSession()
-  } else {
-    stopCamera()
   }
 })
+
+async function checkAdmin() {
+  try {
+    const account = await adminApi.session()
+    isAdmin.value = account.authenticated && account.user?.role === 'admin'
+  } catch {
+    isAdmin.value = false
+  }
+}
 
 async function loadConfiguration() {
   try {
@@ -98,9 +113,14 @@ async function startSession() {
     setNotice('请选择要录入的员工')
     return
   }
+  const generation = ++sessionGeneration
   try {
     const body = mode.value === 'enroll' ? {mode: 'enroll', employee_id: employeeId.value} : {}
     const created = await rtspApi.createSession(body)
+    if (disposed || generation !== sessionGeneration) {
+      await rtspApi.stopSession(created.session_id)
+      return
+    }
     session.id = created.session_id
     session.status = created.status || 'connecting'
     session.detail = created.detail || ''
@@ -156,50 +176,62 @@ async function confirmFirstFace() {
 }
 
 async function stopSession() {
+  sessionGeneration++
   const id = session.id
   closeStream()
   if (!id) return
+  session.id = null
+  session.status = 'idle'
+  session.detail = '会话已停止'
   try {
     await rtspApi.stopSession(id)
   } catch (error) {
     setNotice(friendlyError(error))
   }
-  session.id = null
-  session.status = 'idle'
-  session.detail = '会话已停止'
 }
 
 // ---- local camera flow ----
 
-function stopCameraMedia() {
-  if (cameraTimer) {
-    clearInterval(cameraTimer)
-    cameraTimer = null
-  }
+function stopCamera() {
+  clearTimeout(cameraTimer)
+  cameraRun?.abort()
+  cameraRun = null
   if (cameraStream) {
     cameraStream.getTracks().forEach((track) => track.stop())
     cameraStream = null
   }
-}
-
-function stopCamera() {
-  stopCameraMedia()
+  if (cameraVideo.value) cameraVideo.value.srcObject = null
+  if (overlay.value) overlay.value.width = 0
+  camera.starting = false
   camera.running = false
-  camera.fps = 0
+  camera.error = ''
+  camera.size = ''
   faces.value = []
   summary.value = null
 }
 
 async function openCamera(deviceId) {
-  stopCameraMedia()
-  camera.error = ''
+  stopCamera()
+  if (document.hidden) return
+  cameraRun = new AbortController()
+  const {signal} = cameraRun
   camera.starting = true
+  if (sourceMode.value === 'server') {
+    if (!isAdmin.value) return stopCamera()
+    return recognizeFrame(signal)
+  }
   const video = deviceId
     ? {deviceId: {exact: deviceId}, width: {ideal: 1280}, height: {ideal: 720}}
     : {width: {ideal: 1280}, height: {ideal: 720}}
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({video, audio: false})
+    const stream = await navigator.mediaDevices.getUserMedia({video, audio: false})
+    if (signal.aborted) {
+      stream.getTracks().forEach(track => track.stop())
+      return
+    }
+    cameraStream = stream
   } catch (error) {
+    if (signal.aborted) return
     camera.starting = false
     camera.error = '无法访问摄像头，请检查浏览器权限或选择其他设备'
     return
@@ -207,6 +239,7 @@ async function openCamera(deviceId) {
   camera.running = true
   camera.starting = false
   await nextTick()
+  if (signal.aborted) return
   const element = cameraVideo.value
   if (element) {
     element.srcObject = cameraStream
@@ -216,15 +249,15 @@ async function openCamera(deviceId) {
       // autoplay guard: muted + playsinline should prevent this
     }
   }
-  await listCameraDevices()
-  faces.value = []
-  summary.value = null
-  cameraTimer = setInterval(recognizeCameraFrame, 800)
+  if (signal.aborted) return
+  listCameraDevices(signal)
+  recognizeFrame(signal)
 }
 
-async function listCameraDevices() {
+async function listCameraDevices(signal) {
   try {
     const devices = await navigator.mediaDevices.enumerateDevices()
+    if (signal.aborted) return
     camera.devices = devices
       .filter((device) => device.kind === 'videoinput')
       .map((device, index) => ({
@@ -247,34 +280,56 @@ function switchCamera() {
   }
 }
 
-async function recognizeCameraFrame() {
+function browserFrame() {
   const element = cameraVideo.value
-  if (!element || !element.videoWidth || !cameraStream || cameraBusy) return
-  cameraBusy = true
+  if (!element?.videoWidth || !cameraStream) return null
   const canvas = document.createElement('canvas')
   canvas.width = element.videoWidth
   canvas.height = element.videoHeight
   canvas.getContext('2d').drawImage(element, 0, 0)
-  canvas.toBlob(async (blob) => {
-    try {
-      if (!blob) return
-      const result = await facesApi.recognize(
-        new File([blob], `live-${Date.now()}.jpg`, {type: 'image/jpeg'}))
-      faces.value = result.faces || []
-      summary.value = result.summary || null
-      camera.fps = faces.value.length
-      const overlay = document.getElementById('live-canvas')
-      if (overlay) {
-        overlay.width = element.videoWidth
-        overlay.height = element.videoHeight
-        drawOverlay(overlay)
-      }
-    } catch (error) {
-      camera.error = friendlyError(error)
-    } finally {
-      cameraBusy = false
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+}
+
+// A slow capture or recognition must not queue another request. Draw server
+// pixels and detections together, using the very same JPEG as the upload.
+async function recognizeFrame(signal) {
+  const server = sourceMode.value === 'server'
+  const started = performance.now()
+  cameraTimer = setTimeout(() => {
+    if (signal.aborted) return
+    stopCamera()
+    camera.error = '获取画面或识别超时，请检查连接后重试。'
+  }, 15000)
+  let bitmap
+  try {
+    const blob = server ? await cameraApi.frame(signal) : await browserFrame()
+    if (!blob || signal.aborted) return
+    const file = new File([blob], 'live.jpg', {type: 'image/jpeg'})
+    const result = await facesApi.recognize(file, signal)
+    if (signal.aborted) return
+    if (server) bitmap = await createImageBitmap(blob)
+    if (signal.aborted) return
+    const canvas = overlay.value
+    canvas.width = server ? bitmap.width : cameraVideo.value.videoWidth
+    canvas.height = server ? bitmap.height : cameraVideo.value.videoHeight
+    faces.value = result.faces || []
+    summary.value = result.summary || null
+    drawOverlay(canvas, bitmap)
+    camera.running = true
+    camera.starting = false
+    camera.error = ''
+    camera.size = `${canvas.width} × ${canvas.height}`
+  } catch (error) {
+    if (signal.aborted) return
+    if (server) stopCamera()
+    camera.error = server ? '服务端摄像头识别失败，请检查摄像头设置和识别引擎后重试。' : friendlyError(error)
+  } finally {
+    bitmap?.close()
+    if (!signal.aborted) {
+      clearTimeout(cameraTimer)
+      cameraTimer = setTimeout(() => recognizeFrame(signal), Math.max(0, 800 - (performance.now() - started)))
     }
-  }, 'image/jpeg', 0.85)
+  }
 }
 
 // ---- shared rendering ----
@@ -293,24 +348,25 @@ function statusText(status) {
 }
 
 function effectiveStatus() {
-  if (sourceMode.value === 'camera') {
-    return camera.running ? 'live' : 'idle'
+  if (sourceMode.value !== 'rtsp') {
+    return camera.running ? 'live' : camera.starting ? 'connecting' : camera.error ? 'failed' : 'idle'
   }
   return session.status
 }
 
 function onFrameLoad(event) {
   const image = event.target
-  const canvas = document.getElementById('live-canvas')
-  if (!canvas) return
+  const canvas = overlay.value
+  if (!canvas || sourceMode.value !== 'rtsp') return
   canvas.width = image.naturalWidth
   canvas.height = image.naturalHeight
   drawOverlay(canvas)
 }
 
-function drawOverlay(canvas) {
+function drawOverlay(canvas, bitmap) {
   const context = canvas.getContext('2d')
   context.clearRect(0, 0, canvas.width, canvas.height)
+  if (bitmap) context.drawImage(bitmap, 0, 0)
   const enroll = mode.value === 'enroll' && sourceMode.value === 'rtsp'
   for (const face of faces.value) {
     const [x1, y1, x2, y2] = face.bbox_xyxy || []
@@ -351,8 +407,19 @@ function statusTitle(face) {
   return '无法辨认'
 }
 
-onMounted(loadConfiguration)
+function onVisibilityChange() {
+  if (document.hidden && sourceMode.value !== 'rtsp') stopCamera()
+}
+
+onMounted(() => {
+  loadConfiguration()
+  checkAdmin()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
 onUnmounted(() => {
+  disposed = true
+  clearTimeout(noticeTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   closeStream()
   stopCamera()
   if (session.id) rtspApi.stopSession(session.id).catch(() => {})
@@ -367,7 +434,8 @@ onUnmounted(() => {
       <h3>视频源</h3>
       <div class="mode-row">
         <label><input v-model="sourceMode" type="radio" value="rtsp" /> RTSP 网络流</label>
-        <label><input v-model="sourceMode" type="radio" value="camera" /> 本机摄像头</label>
+        <label><input v-model="sourceMode" type="radio" value="camera" /> 浏览器摄像头</label>
+        <label v-if="isAdmin"><input v-model="sourceMode" type="radio" value="server" /> 服务端摄像头</label>
       </div>
       <template v-if="sourceMode === 'rtsp'">
         <div class="config-row">
@@ -386,6 +454,9 @@ onUnmounted(() => {
           服务端通过 ffmpeg 拉流，只分析最新帧；建议使用 H.264 子码流，识别到的人脸过小时再切换主码流。
         </p>
       </template>
+      <p v-else-if="sourceMode === 'server'" class="muted">
+        使用<router-link to="/admin">系统管理</router-link>中配置的摄像头。屏幕守护运行时共享画面，无需授予浏览器相机权限。
+      </p>
       <template v-else>
         <div class="config-row">
           <select
@@ -412,7 +483,8 @@ onUnmounted(() => {
           <span v-if="sourceMode === 'rtsp'">
             {{ statusText(session.status) }}<template v-if="session.detail"> · {{ session.detail }}</template>
           </span>
-          <span v-else>{{ camera.running ? '摄像头识别中' : (camera.starting ? '正在打开摄像头…' : '摄像头未启动') }}</span>
+          <span v-else-if="camera.running">识别中 · {{ camera.size || '等待画面' }}</span>
+          <span v-else>{{ camera.starting ? '正在打开摄像头…' : '摄像头未启动' }}</span>
         </div>
         <div class="viewer-actions">
           <template v-if="sourceMode === 'rtsp'">
@@ -425,9 +497,7 @@ onUnmounted(() => {
             <button v-if="session.id" @click="stopSession">停止</button>
           </template>
           <template v-else>
-            <button v-if="!camera.running" class="primary" :disabled="camera.starting" @click="openCamera()">
-              {{ camera.starting ? '正在打开…' : '开始识别' }}
-            </button>
+            <button v-if="!camera.running && !camera.starting" class="primary" @click="openCamera()">开始识别</button>
             <button v-else @click="stopCamera">停止</button>
           </template>
         </div>
@@ -440,7 +510,7 @@ onUnmounted(() => {
           <option v-for="item in employees" :key="item.id" :value="item.id">{{ item.name }}（{{ item.employee_no }}）</option>
         </select>
       </div>
-      <p v-if="sourceMode === 'camera' && camera.error" class="camera-error">{{ camera.error }}</p>
+      <p v-if="sourceMode !== 'rtsp' && camera.error" role="alert" class="camera-error">{{ camera.error }}</p>
       <div class="viewer-body">
         <div class="stage">
           <video
@@ -450,10 +520,11 @@ onUnmounted(() => {
             muted
           ></video>
           <img v-else-if="frameUrl" :src="frameUrl" alt="实时画面" @load="onFrameLoad" />
-          <div v-else class="placeholder muted">
-            {{ sourceMode === 'camera' ? '点击“开始识别”打开摄像头。' : (session.id ? '等待画面…' : '配置视频源后点击开始。') }}
+          <div v-else-if="!camera.running" class="placeholder muted">
+            <template v-if="sourceMode === 'rtsp'">{{ session.id ? '等待画面…' : '配置视频源后点击开始。' }}</template>
+            <template v-else>{{ camera.starting ? '等待画面…' : '点击“开始识别”打开摄像头。' }}</template>
           </div>
-          <canvas id="live-canvas"></canvas>
+          <canvas id="live-canvas" ref="overlay" aria-label="实时识别画面"></canvas>
         </div>
         <aside class="faces">
           <template v-if="sourceMode === 'rtsp' && mode === 'enroll'">
@@ -513,6 +584,7 @@ onUnmounted(() => {
 
 .mode-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 18px;
   margin-top: 8px;
@@ -537,6 +609,7 @@ onUnmounted(() => {
 
 .viewer-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
 }
@@ -600,6 +673,7 @@ onUnmounted(() => {
 .stage canvas {
   position: absolute;
   inset: 0;
+  object-fit: contain;
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -607,6 +681,9 @@ onUnmounted(() => {
 
 .placeholder {
   position: absolute;
+  color: var(--line);
+  padding: 8px;
+  text-align: center;
   inset: 0;
   display: flex;
   align-items: center;
@@ -684,7 +761,15 @@ onUnmounted(() => {
 
 @media (max-width: 900px) {
   .viewer-body {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+  .mode-row, .viewer-header, .config-row { gap: 8px 12px; }
+  .config-row { flex-wrap: wrap; }
+  .config-row input { flex-basis: 100%; }
+  .config-row > *, .mode-row select { max-width: 100%; min-width: 0; }
+  .viewer-state { flex: 1 1 130px; overflow-wrap: anywhere; }
+  .viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mode-row label, button, select { min-height: 44px; }
+  .faces .copy { overflow-wrap: anywhere; }
 }
 </style>

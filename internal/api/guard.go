@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -20,13 +21,17 @@ import (
 // Every route is admin-only (see isAdminOnlyPath): the guard locks the
 // machine the server runs on, so it must not be drivable by ordinary users.
 type guardAPI struct {
-	manager *guard.Manager
-	store   *store.Store
-	logger  *slog.Logger
+	configureMu sync.Mutex // serialize guard and camera read/modify/persist operations
+	manager     *guard.Manager
+	store       *store.Store
+	logger      *slog.Logger
 }
 
 func registerGuardRoutes(mux *http.ServeMux, deps Deps) {
 	api := &guardAPI{manager: deps.Guard, store: deps.Store, logger: deps.Logger}
+	mux.HandleFunc("GET /api/v1/camera/settings", api.cameraSettings)
+	mux.HandleFunc("PUT /api/v1/camera/settings", api.applyCamera)
+	mux.HandleFunc("GET /api/v1/camera/frame", api.cameraFrame)
 	mux.HandleFunc("GET /api/v1/guard/status", api.status)
 	mux.HandleFunc("GET /api/v1/guard/sources", api.sources)
 	mux.HandleFunc("PUT /api/v1/guard/configuration", api.updateConfiguration)
@@ -82,6 +87,8 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请求体必须是 JSON 对象")
 		return
 	}
+	api.configureMu.Lock()
+	defer api.configureMu.Unlock()
 	settings := api.manager.Settings()
 	// Validate explicitly provided values before normalization turns 0/1 into
 	// defaults; otherwise an out-of-range request would be silently accepted.
