@@ -15,11 +15,11 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
-// guardAPI exposes the local screen guard: configuration, live status, the
+// guardAPI exposes the screen guard: configuration, live status, the
 // test-lock button, the newest camera frame and the audit trail.
 //
 // Every route is admin-only (see isAdminOnlyPath): the guard locks the
-// machine the server runs on, so it must not be drivable by ordinary users.
+// selected desktop, so it must not be drivable by ordinary users.
 type guardAPI struct {
 	configureMu sync.Mutex // serialize guard and camera read/modify/persist operations
 	manager     *guard.Manager
@@ -36,6 +36,7 @@ func registerGuardRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("GET /api/v1/guard/sources", api.sources)
 	mux.HandleFunc("PUT /api/v1/guard/configuration", api.updateConfiguration)
 	mux.HandleFunc("POST /api/v1/guard/lock", api.lock)
+	mux.HandleFunc("GET /api/v1/guard/locked", api.locked)
 	mux.HandleFunc("POST /api/v1/guard/wake", api.wake)
 	mux.HandleFunc("GET /api/v1/guard/frame", api.frame)
 	mux.HandleFunc("GET /api/v1/guard/events", api.listEvents)
@@ -49,10 +50,12 @@ func (api *guardAPI) status(w http.ResponseWriter, _ *http.Request) {
 
 // sources lists the video sources the admin can pick, plus the configured one
 // so a still-picture self-test never vanishes from the dropdown.
-func (api *guardAPI) sources(w http.ResponseWriter, _ *http.Request) {
+func (api *guardAPI) sources(w http.ResponseWriter, r *http.Request) {
 	current := api.manager.Settings().Source
+	options, agents := api.manager.DiscoverSources(r.Context(), current)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":    guard.AvailableSources(current),
+		"data":    options,
+		"agents":  agents,
 		"current": current,
 	})
 }
@@ -258,6 +261,11 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"person_reid", settings.PersonReid,
 		"reid_threshold", settings.ReidThreshold)
 	writeJSON(w, http.StatusOK, api.manager.Status())
+}
+
+func (api *guardAPI) locked(w http.ResponseWriter, r *http.Request) {
+	locked, known := api.manager.Locked(r.Context())
+	writeJSON(w, http.StatusOK, map[string]bool{"locked": locked, "known": known})
 }
 
 // wake wakes the display right now; it is the "test wake" button and still

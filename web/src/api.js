@@ -183,8 +183,11 @@ export const guardApi = {
     if (!response.ok) throw new Error('未取得对应画面')
     return response.blob()
   },
-  sources() {
-    return request('/api/v1/guard/sources')
+  sources(signal) {
+    return request('/api/v1/guard/sources', {signal, cache: 'no-store'})
+  },
+  locked(signal) {
+    return request('/api/v1/guard/locked', {signal, cache: 'no-store'})
   },
   updateConfiguration(body) {
     return request('/api/v1/guard/configuration', {method: 'PUT', body: JSON.stringify(body)})

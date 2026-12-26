@@ -1,6 +1,6 @@
-// Package guard implements the local screen guard: it watches one camera,
+// Package guard implements the screen guard: it watches one camera,
 // recognizes the faces in the newest analyzed frame, and locks the desktop
-// through the platform's own lock command when an unknown person stays in
+// through a local lock command or a desktop agent when an unknown person stays in
 // front of it.
 //
 // The trigger is configurable: lock when a stranger shows up (the default),
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LinuxSuRen/face-recognition-server/internal/desktop"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	"github.com/LinuxSuRen/face-recognition-server/internal/screenlock"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -290,6 +291,13 @@ func (s Settings) Validate() error {
 	if normalized.CooldownSeconds < 5 || normalized.CooldownSeconds > 3600 {
 		return errors.New("冷却时间需在 5-3600 秒之间")
 	}
+	if SourceKindOf(normalized.Source) == SourceKindAgent {
+		if normalized.WakeOnTrusted || normalized.RequireEyesOpen {
+			return errors.New("[FACE-4204] 远程桌面仅支持手动点亮，请关闭自动点亮和依赖本机空闲状态的闭眼判定")
+		}
+		_, _, err := desktop.Parse(normalized.Source)
+		return err
+	}
 	_, err := DefaultSourceFactory(normalized.Source)
 	return err
 }
@@ -377,6 +385,7 @@ type Options struct {
 	AnalysisEvery time.Duration
 	// NewSource overrides the source factory (tests).
 	NewSource SourceFactory
+	Agents    desktop.Agents
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -394,6 +403,7 @@ type Manager struct {
 	eyesSupported bool
 	recordEvent   EventRecorder
 	sourceFactory SourceFactory
+	agents        desktop.Agents
 	analysisEvery time.Duration
 	now           func() time.Time
 
@@ -412,6 +422,7 @@ func New(opts Options) *Manager {
 		eyesSupported: opts.EyesOpenSupported,
 		recordEvent:   opts.RecordEvent,
 		sourceFactory: opts.NewSource,
+		agents:        opts.Agents,
 		analysisEvery: opts.AnalysisEvery,
 		now:           opts.Now,
 		settings:      opts.Settings.withDefaults(),
@@ -443,16 +454,20 @@ func (s Settings) Normalized() Settings { return s.withDefaults() }
 // used before persisting configuration so a missing engine or lock mechanism
 // surfaces as a friendly error instead of a silently dead guard.
 func (m *Manager) Check(settings Settings) error {
+	locker, waker, err := m.controls(settings)
+	if err != nil {
+		return err
+	}
 	if !settings.Enabled {
 		return nil
 	}
 	if !m.engineReady() {
 		return errors.New("识别引擎未加载，无法启用屏幕守护")
 	}
-	if m.locker == nil {
+	if locker == nil {
 		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
 	}
-	if settings.WakeOnTrusted && m.waker == nil {
+	if settings.WakeOnTrusted && waker == nil {
 		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
 	}
 	if settings.RequireEyesOpen && !m.eyesSupported {
@@ -470,6 +485,13 @@ func (m *Manager) Configure(settings Settings) error {
 	if err := normalized.Validate(); err != nil {
 		return err
 	}
+	if _, _, err := m.controls(normalized); err != nil {
+		return err
+	}
+	// Drain the previous reader and its decisions before publishing a new target.
+	if m.Settings().Source != normalized.Source {
+		m.stop()
+	}
 	m.mu.Lock()
 	previous := m.settings
 	m.settings = normalized
@@ -484,9 +506,6 @@ func (m *Manager) Configure(settings Settings) error {
 	if !normalized.Enabled {
 		m.stop()
 		return nil
-	}
-	if running && previous.Source != normalized.Source {
-		m.stop()
 	}
 	return m.start()
 }
@@ -512,7 +531,11 @@ func (m *Manager) start() error {
 	if !m.engineReady() {
 		return errors.New("识别引擎未加载，无法启用屏幕守护")
 	}
-	if m.locker == nil {
+	locker, _, err := m.controls(settings)
+	if err != nil {
+		return err
+	}
+	if locker == nil {
 		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
 	}
 	if _, err := m.newSourceFactory(settings); err != nil {
@@ -559,8 +582,42 @@ func (m *Manager) stop() {
 // Close stops the guard (alias for shutdown wiring).
 func (m *Manager) Close() { m.Stop() }
 
+// A remote source is the sole authority for both camera and controls. Never
+// substitute local commands, even if a persisted alias has since been removed.
+func (m *Manager) controls(s Settings) (screenlock.Locker, screenlock.Waker, error) {
+	if SourceKindOf(s.Source) != SourceKindAgent {
+		return m.locker, m.waker, nil
+	}
+	c, _, err := m.agents.Resolve(s.Source)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, c, nil
+}
+
+func (m *Manager) Locked(ctx context.Context) (bool, bool) {
+	locker, _, err := m.controls(m.Settings())
+	if err != nil || locker == nil {
+		return false, false
+	}
+	return locker.Locked(ctx)
+}
+
 // newSourceFactory resolves the factory for a source spec.
 func (m *Manager) newSourceFactory(settings Settings) (SourceFactory, error) {
+	if SourceKindOf(settings.Source) == SourceKindAgent {
+		client, id, err := m.agents.Resolve(settings.Source)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) (FrameSource, error) {
+			frames, err := client.Stream(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return &pipeSource{frames: frames}, nil
+		}, nil
+	}
 	if m.sourceFactory != nil {
 		return m.sourceFactory, nil
 	}
@@ -574,11 +631,17 @@ func (m *Manager) newSourceFactory(settings Settings) (SourceFactory, error) {
 // an audit event, so the mechanism can be verified without waiting for an
 // unknown person to show up.
 func (m *Manager) ManualLock(ctx context.Context) error {
-	if m.locker == nil {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
+	locker, _, err := m.controls(m.Settings())
+	if err != nil {
+		return err
+	}
+	if locker == nil {
 		return fmt.Errorf("未找到可用的锁屏命令，可设置 %s 指定", screenlock.EnvLockCommand)
 	}
 	reason := "manual_test"
-	if err := m.locker.Lock(ctx); err != nil {
+	if err := locker.Lock(ctx); err != nil {
 		m.record(Event{Kind: "lock_failed", Reason: reason})
 		return err
 	}
@@ -609,23 +672,30 @@ func (m *Manager) ManualLock(ctx context.Context) error {
 // works with the guard disabled, which is how an admin verifies the mechanism
 // without locking the screen first.
 func (m *Manager) WakeDisplay(ctx context.Context) error {
-	if m.waker == nil {
+	m.captureMu.Lock()
+	defer m.captureMu.Unlock()
+	settings := m.Settings()
+	locker, waker, err := m.controls(settings)
+	if err != nil {
+		return err
+	}
+	if waker == nil {
 		return fmt.Errorf("当前平台不支持自动点亮屏幕，可设置 %s 指定唤醒命令", screenlock.EnvWakeCommand)
 	}
 	reveal := false
-	if m.locker != nil {
-		if locked, known := m.locker.Locked(ctx); known && locked {
+	if locker != nil && SourceKindOf(settings.Source) != SourceKindAgent {
+		if locked, known := locker.Locked(ctx); known && locked {
 			reveal = true
 		}
 	}
-	if err := m.waker.Wake(ctx, reveal); err != nil {
+	if err := waker.Wake(ctx, reveal); err != nil {
 		m.record(Event{Kind: "wake_failed", Reason: "manual_test"})
 		return err
 	}
 	frame, _ := m.LatestFrame()
 	m.record(Event{Kind: "wake", Reason: "manual_test", Image: frame, ImageMimeType: "image/jpeg"})
 	if m.logger != nil {
-		m.logger.Info("[guard] display woken manually", "waker", m.waker.Describe())
+		m.logger.Info("[guard] display woken manually", "waker", waker.Describe())
 	}
 	return nil
 }
@@ -689,13 +759,17 @@ func (m *Manager) Status() Status {
 	m.mu.Unlock()
 
 	status := Status{Settings: settings, Faces: []FaceInfo{}}
-	if m.locker != nil {
-		status.Locker = m.locker.Describe()
+	locker, waker, err := m.controls(settings)
+	if err != nil {
+		status.LastError = err.Error()
 	}
-	if m.waker != nil {
-		status.Waker = m.waker.Describe()
+	if locker != nil {
+		status.Locker = locker.Describe()
 	}
-	status.EyesOpenSupported = m.eyesSupported
+	if waker != nil {
+		status.Waker = waker.Describe()
+	}
+	status.EyesOpenSupported = m.eyesSupported && SourceKindOf(settings.Source) != SourceKindAgent
 	if instance == nil {
 		if settings.Enabled {
 			status.Detail = "已启用但未在运行：请重新保存设置以重启守护，或查看服务日志"
@@ -911,6 +985,7 @@ func (r *run) setError(message string) {
 // readerLoop keeps the newest frame coming, reconnecting forever: a camera
 // unplugged and plugged back must not silently disable the guard.
 func (r *run) readerLoop(ctx context.Context, initial FrameSource) {
+	remote := SourceKindOf(r.manager.Settings().Source) == SourceKindAgent
 	attempt := 0
 	for {
 		source := initial
@@ -945,7 +1020,9 @@ func (r *run) readerLoop(ctx context.Context, initial FrameSource) {
 			r.latestJPEG = frame
 			r.seq++
 			r.lastFrameAt = now
-			r.frames = addSample(r.frames, frameSample{at: now, jpeg: frame})
+			if !remote {
+				r.frames = addSample(r.frames, frameSample{at: now, jpeg: frame})
+			}
 			r.mu.Unlock()
 		}
 		if ctx.Err() != nil {
@@ -1041,7 +1118,11 @@ func (r *run) analyzeOnce(ctx context.Context) {
 		return
 	}
 
-	if locked, known := r.manager.locker.Locked(ctx); known && locked {
+	locker, _, err := r.manager.controls(settings)
+	if err != nil || locker == nil {
+		return
+	}
+	if locked, known := locker.Locked(ctx); known && locked {
 		r.mu.Lock()
 		r.endTrust(now, "屏幕已锁定，会话结束")
 		r.mu.Unlock()
@@ -1050,7 +1131,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 		return
 	}
 	bestSimilarity := verdict.BestUnknownSimilarity()
-	if err := r.manager.locker.Lock(ctx); err != nil {
+	if err := locker.Lock(ctx); err != nil {
 		r.setError("锁屏失败：" + err.Error())
 		r.manager.record(Event{
 			Kind: "lock_failed", Reason: settings.Trigger,

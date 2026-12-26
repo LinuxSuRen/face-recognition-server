@@ -15,6 +15,7 @@ type SourceKind string
 const (
 	// SourceKindCamera is a local V4L2 capture node.
 	SourceKindCamera SourceKind = "camera"
+	SourceKindAgent  SourceKind = "agent"
 	// SourceKindImage is the still-picture self-test source.
 	SourceKindImage SourceKind = "image"
 	// SourceKindCustom is anything else (custom paths, future RTSP support).
@@ -88,6 +89,8 @@ type CameraProvider interface {
 func SourceKindOf(spec string) SourceKind {
 	spec = strings.TrimSpace(spec)
 	switch {
+	case strings.HasPrefix(strings.ToLower(spec), "agent:"):
+		return SourceKindAgent
 	case strings.HasPrefix(spec, sourceImagePrefix):
 		return SourceKindImage
 	case strings.HasPrefix(spec, sourceV4L2Prefix), strings.HasPrefix(spec, "/dev/"):
@@ -116,6 +119,9 @@ func (m *Manager) CameraStatus() CameraStatus {
 	settings := m.Settings()
 	kind := SourceKindOf(settings.Source)
 	status := CameraStatus{Source: settings.Source, SourceKind: kind, Owner: "unavailable"}
+	if kind == SourceKindAgent {
+		status.Source = "" // login status is public; keep aliases and device IDs private
+	}
 	if kind != SourceKindCamera {
 		status.Reason = "当前视频源不是本机摄像头，服务端相机刷脸登录不可用"
 		return status
@@ -158,6 +164,10 @@ func (m *Manager) CameraStatus() CameraStatus {
 // Latest implements CameraProvider: it returns a copy of the newest frame.
 func (m *Manager) Latest() []byte {
 	m.mu.Lock()
+	if SourceKindOf(m.settings.Source) != SourceKindCamera {
+		m.mu.Unlock()
+		return nil
+	}
 	instance := m.run
 	m.mu.Unlock()
 	if instance == nil {

@@ -1,12 +1,15 @@
 package guard
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/LinuxSuRen/face-recognition-server/internal/desktop"
 )
 
 // SourceOption is one entry of the source dropdown in the admin UI.
@@ -15,7 +18,7 @@ type SourceOption struct {
 	Value string `json:"value"`
 	// Label is the human-readable name shown in the select.
 	Label string `json:"label"`
-	// Kind is camera, image or custom; the UI uses it for hints.
+	// Kind is camera, agent, image or custom; the UI uses it for hints.
 	Kind string `json:"kind"`
 }
 
@@ -30,11 +33,30 @@ func AvailableSources(current string) []SourceOption {
 		return options
 	}
 	option := SourceOption{Value: current, Kind: "custom", Label: "当前配置：" + current}
+	if SourceKindOf(current) == SourceKindAgent {
+		option.Kind = "agent"
+	}
 	if strings.HasPrefix(current, sourceImagePrefix) {
 		option.Kind = "image"
 		option.Label = "静态图片自测：" + strings.TrimPrefix(current, sourceImagePrefix)
 	}
 	return append(options, option)
+}
+
+func (m *Manager) Sources(ctx context.Context, current string) []SourceOption {
+	options, _ := m.DiscoverSources(ctx, current)
+	return options
+}
+
+func (m *Manager) DiscoverSources(ctx context.Context, current string) ([]SourceOption, []desktop.Diagnostic) {
+	options := AvailableSources(current)
+	sources, diagnostics := m.agents.Discover(ctx)
+	for _, spec := range sources {
+		if !containsSource(options, spec) {
+			options = append(options, SourceOption{Value: spec, Label: spec, Kind: "agent"})
+		}
+	}
+	return options, diagnostics
 }
 
 func containsSource(options []SourceOption, value string) bool {

@@ -20,7 +20,7 @@ const (
 // password/biometrics. One wake per lock episode, debounced by the configured
 // trusted-face delay and the wake cooldown.
 func (r *run) maybeWake(ctx context.Context, verdict Verdict, settings Settings, now time.Time, frame []byte) {
-	if !settings.WakeOnTrusted || r.manager.waker == nil {
+	if SourceKindOf(settings.Source) == SourceKindAgent || !settings.WakeOnTrusted || r.manager.waker == nil {
 		return
 	}
 	locked, known := r.lockState(ctx, now)

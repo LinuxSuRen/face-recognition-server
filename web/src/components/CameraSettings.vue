@@ -11,6 +11,7 @@ const saved = ref(false)
 let pending
 
 const configured = computed(() => snapshot.value?.configured)
+const remoteGuard = computed(() => /^agent:/i.test(configured.value?.source || ''))
 const actual = computed(() => snapshot.value?.actual)
 const devices = computed(() => snapshot.value?.devices || [])
 const modes = computed(() => snapshot.value?.modes || [])
@@ -96,7 +97,8 @@ async function apply() {
   const config = {...draft.value}
   const summary = [device.value.label, resolution(config) || '自动分辨率', config.format || '自动格式',
     config.capture_fps ? `采集 ${config.capture_fps} FPS` : '自动帧率', `输出 ${config.output_fps} FPS`].join(' · ')
-  if (!window.confirm(`确认应用以下摄像头设置？\n\n${summary}\n\n服务端将重新打开摄像头，屏幕守护和人脸登录可能短暂中断。`)) return
+  const warning = remoteGuard.value ? '这会停用远程视频源，将守护和锁屏目标切换为服务器本机。' : '应用后，守护和锁屏目标为服务器本机。'
+  if (!window.confirm(`确认应用以下摄像头设置？\n\n${summary}\n\n${warning}屏幕守护和人脸登录可能短暂中断。`)) return
   const controller = new AbortController()
   pending = controller
   saving.value = true
@@ -129,7 +131,8 @@ onUnmounted(() => {
       <h3 id="camera-heading">服务器摄像头</h3>
       <button type="button" :disabled="busy" @click="inspect()">{{ loading ? '读取中…' : '刷新设备' }}</button>
     </header>
-    <p class="muted">屏幕守护、人脸登录和实时识别共用此设备。浏览器摄像头和 RTSP 不受影响。</p>
+    <p v-if="remoteGuard" class="muted">当前守护远程桌面。保存本机摄像头设置会将守护和锁屏目标切换为服务器本机。</p>
+    <p v-else class="muted">屏幕守护、人脸登录和实时识别可共用此设备。浏览器摄像头和 RTSP 不受影响。</p>
     <form v-if="draft" @submit.prevent="apply" @input="clearFeedback">
       <div class="source">
         <label>摄像头设备
