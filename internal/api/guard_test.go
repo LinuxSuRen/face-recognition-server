@@ -175,9 +175,13 @@ func TestGuardSourcesEndpointKeepsTheConfiguredSource(t *testing.T) {
 	var payload struct {
 		Current string               `json:"current"`
 		Data    []guard.SourceOption `json:"data"`
+		Agents  []json.RawMessage    `json:"agents"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decoding sources: %v", err)
+	}
+	if payload.Agents == nil || len(payload.Agents) != 0 {
+		t.Fatalf("expected empty agents array: %s", recorder.Body.String())
 	}
 	if payload.Current != manager.Settings().Source {
 		t.Fatalf("current = %q, settings = %q", payload.Current, manager.Settings().Source)
@@ -237,6 +241,22 @@ func TestGuardManualLockAndEvents(t *testing.T) {
 	}
 	if page.Data[0].Kind != "lock" || page.Data[0].Reason != "manual_test" {
 		t.Fatalf("unexpected event: %+v", page.Data[0])
+	}
+}
+
+func TestDesktopControlPermissions(t *testing.T) {
+	_, manager, faces, _, _ := guardTestServer(t)
+	for _, tc := range []struct {
+		user *store.User
+		want int
+	}{{nil, 401}, {&store.User{Role: "user"}, 403}, {&store.User{Role: "admin"}, 200}} {
+		router := NewRouter(Deps{Guard: manager, Store: faces, AuthEnabled: true, SessionUser: func(*http.Request) *store.User { return tc.user }})
+		for route, method := range map[string]string{"wake": "POST", "lock": "POST", "locked": "GET", "sources": "GET"} {
+			r := doJSON(t, router, method, "/api/v1/guard/"+route, nil)
+			if r.Code != tc.want {
+				t.Errorf("%s: got %d, want %d", route, r.Code, tc.want)
+			}
+		}
 	}
 }
 

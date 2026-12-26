@@ -20,6 +20,7 @@ import (
 	authpkg "github.com/LinuxSuRen/face-recognition-server/internal/auth"
 	"github.com/LinuxSuRen/face-recognition-server/internal/bootstrap"
 	"github.com/LinuxSuRen/face-recognition-server/internal/config"
+	"github.com/LinuxSuRen/face-recognition-server/internal/desktop"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	_ "github.com/LinuxSuRen/face-recognition-server/internal/engine/onnxrt" // registers the CGO backend when built with cgo
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
@@ -120,9 +121,19 @@ func main() {
 	rtspManager := rtsp.NewManager(4)
 	defer rtspManager.StopAll()
 
-	// local screen guard: an optional background camera watcher that locks
-	// the desktop when an unknown person stays in front of the lens
-	guardManager := newGuardManager(logger, faceStore, engineHolder, cfg)
+	authEnabled := config.LoadAuthEnabled()
+	agentPath := os.Getenv(desktop.EnvAgents)
+	if agentPath != "" && !authEnabled {
+		logger.Error("[server] desktop agents require session authentication")
+		os.Exit(1)
+	}
+	agents, err := desktop.Load(agentPath)
+	if err != nil {
+		logger.Error("[server] invalid desktop agent configuration", "error", err)
+		os.Exit(1)
+	}
+	defer agents.Close()
+	guardManager := newGuardManager(logger, faceStore, engineHolder, cfg, agents)
 	defer guardManager.Stop()
 	guardSettings := guardManager.Settings()
 	if guardSettings.Enabled {
@@ -135,7 +146,6 @@ func main() {
 	}
 
 	// platform auth: bootstrap the admin account on first boot
-	authEnabled := config.LoadAuthEnabled()
 	if authEnabled {
 		if count, err := faceStore.CountUsers(ctx); err == nil && count == 0 {
 			issueAdminCredential(ctx, faceStore, cfg, logger)
@@ -202,7 +212,7 @@ func main() {
 // newGuardManager wires the screen guard to the face engine, the face
 // registry (audit trail) and the platform lock command.
 func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.Engine,
-	cfg config.Config) *guard.Manager {
+	cfg config.Config, agents desktop.Agents) *guard.Manager {
 	locker, err := screenlock.Detect()
 	if err != nil {
 		logger.Warn("[server] screen lock mechanism unavailable", "reason", err.Error())
@@ -222,6 +232,7 @@ func newGuardManager(logger *slog.Logger, faces *store.Store, faceEngine engine.
 		logger.Info("[server] refreshed camera color controls", "source", settings.Source)
 	}
 	return guard.New(guard.Options{
+		Agents:   agents,
 		Logger:   logger,
 		Settings: settings,
 		Analyzer: guard.NewFaceAnalyzer(faceEngine, faces, recognizer.Thresholds{

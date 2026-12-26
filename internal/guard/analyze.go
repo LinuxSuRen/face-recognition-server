@@ -141,7 +141,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	// while the user is actually idle; otherwise it is ignored (Check prevents
 	// enabling it without the model, and a service started without it must not
 	// lock everybody).
-	eyesPolicy := settings.RequireEyesOpen && a.eyesOpenSupported() && a.idleAllows(settings.EyesIdleSeconds)
+	eyesPolicy := settings.RequireEyesOpen && SourceKindOf(settings.Source) != SourceKindAgent && a.eyesOpenSupported() && a.idleAllows(settings.EyesIdleSeconds)
 	if !eyesPolicy {
 		a.resetEyes()
 	}

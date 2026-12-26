@@ -1,5 +1,5 @@
 <script setup>
-import {computed, onMounted, onUnmounted, reactive, ref} from 'vue'
+import {computed, onMounted, onUnmounted, reactive, ref, watch} from 'vue'
 import {facesApi, guardApi} from '../api'
 import {formatScore, friendlyError} from '../errors'
 import {useGuardSnapshot} from '../composables/useGuardSnapshot'
@@ -47,14 +47,62 @@ const trustedNames = computed(() => {
   const names = new Map(employees.value.map((employee) => [employee.id, employee.name]))
   return form.trusted_employee_ids.map((id) => names.get(id) || `#${id}`)
 })
-// the camera list comes from the server (V4L2 discovery); a still-picture
-// self-test path or a hand-typed spec stays selectable as "自定义"
+// Discovery is explicit. Only the status snapshot identifies the active target.
 const sources = ref([])
+const agents = ref([])
+const discovering = ref(false)
+const discoveryError = ref('')
+const lockState = ref('')
+let discoveryRequest, lockRequest
+const agentHints = new Map([
+  ['ok', '在线'],
+  ['no_cameras', '在线，未发现摄像头。请连接摄像头后刷新。'],
+  ['camera_disabled', '在线，摄像头未启用或不受支持。请检查远程设备的摄像头权限和支持情况。'],
+  ['camera_error', '在线，摄像头读取失败。请检查设备连接、权限和占用情况后刷新。'],
+  ['tls_error', '安全连接失败。请核对双方证书、信任的证书颁发机构和服务器名称后刷新。'],
+  ['offline', '离线或连接超时。请检查网络和远程服务是否运行后刷新。'],
+])
+const capabilities = {camera: '摄像头', lock: '锁屏', locked: '查询锁屏状态', wake: '点亮屏幕', screenshot: '截屏'}
+function capabilityText(agent) {
+  return Object.keys(capabilities).filter(key => agent.capabilities?.includes(key)).map(key => capabilities[key]).join('、') || '无'
+}
+function isRemote(source) {
+  return /^agent:/i.test(source?.trim())
+}
+function aliasOf(source) {
+  return source?.trim().match(/^agent:\/\/([A-Za-z0-9_-]+)\//i)?.[1]
+}
+const savedSource = computed(() => status.value.source || '')
+const savedRemote = computed(() => isRemote(savedSource.value))
+const savedAgent = computed(() => agents.value.find(agent => agent.alias === aliasOf(savedSource.value)))
+const target = computed(() => savedRemote.value ? `远程桌面 ${aliasOf(savedSource.value) || '未知'}` : '服务器本机')
+const remote = computed(() => isRemote(form.source))
+const sourceChanged = computed(() => form.source.trim() !== savedSource.value)
+const localDraft = computed(() => !remote.value && !savedRemote.value)
+watch(savedSource, () => {
+  lockRequest?.abort()
+  lockState.value = ''
+})
+function canControl(action) {
+  if (busy.value || !savedSource.value || sourceChanged.value) return false
+  if (!savedRemote.value) return action !== 'wake' || Boolean(status.value.waker)
+  const agent = savedAgent.value
+  return !discovering.value && !discoveryError.value && ['ok', 'no_cameras', 'camera_disabled', 'camera_error'].includes(agent?.status)
+    && agent.capabilities?.includes(action)
+}
 const customSource = ref(false)
 const sourceChoices = computed(() => {
-  const choices = sources.value.slice()
-  if (form.source && !choices.some((option) => option.value === form.source)) {
-    choices.push({value: form.source, label: `当前配置：${form.source}`, kind: 'custom'})
+  const choices = sources.value.map(option => {
+    // The server may have retained a previously saved camera during discovery.
+    if (option.value !== savedSource.value && option.label.startsWith('当前配置：')) {
+      return {...option, label: option.value}
+    }
+    return option
+  })
+  for (const source of [savedSource.value, customSource.value ? '' : form.source]) {
+    if (source && !choices.some(option => option.value === source)) {
+      choices.push({value: source, label: `${source === savedSource.value ? '已保存' : '待保存'}：${source}`})
+    }
   }
   return choices
 })
@@ -66,6 +114,7 @@ const sourceSelection = computed({
     dirty.value = true
     if (value === '__custom__') {
       customSource.value = true
+      if (remote.value) form.source = ''
       return
     }
     customSource.value = false
@@ -103,13 +152,14 @@ const stateClass = computed(() => {
 })
 
 const sourceHint = computed(() => {
+  if (remote.value) {
+    if (customSource.value) return '远程摄像头请从列表选择，不支持手动填写远程地址。'
+    return `锁屏和点亮将作用于远程桌面 ${aliasOf(form.source) || '未知'}，不会改用服务器本机。远程画面仅用于守护、管理员预览和审计，不用于登录。`
+  }
   if (form.source.startsWith('image:')) {
     return '静态图片自测模式：循环播放这张图片，用于没有摄像头时验证整条链路。'
   }
-  if (!sources.value.length) {
-    return '本机没有发现可用的摄像头（V4L2 仅 Linux 支持）；可改用「自定义」填 image:/绝对路径/照片.jpg 自测，或填 RTSP 地址。'
-  }
-  return '下拉框里是本机检测到的摄像头；需要设备路径或图片自测时选「自定义」。'
+  return '本机视频源对应服务器桌面。可选「自定义」填写本机设备路径或使用静态图片自测。'
 })
 
 function setNotice(text) {
@@ -149,11 +199,22 @@ function applyStatus(data) {
 }
 
 async function loadSources() {
+  if (discovering.value) return
+  discovering.value = true
+  discoveryError.value = ''
+  discoveryRequest = new AbortController()
+  const timer = setTimeout(() => discoveryRequest.abort(), 15000)
   try {
-    const data = await guardApi.sources()
+    const data = await guardApi.sources(discoveryRequest.signal)
     sources.value = data.data || []
-  } catch (error) {
-    setNotice(friendlyError(error))
+    agents.value = data.agents || []
+  } catch {
+    agents.value = []
+    sources.value = []
+    discoveryError.value = '无法读取视频源，请检查网络和管理员登录状态后刷新。'
+  } finally {
+    clearTimeout(timer)
+    discovering.value = false
   }
 }
 
@@ -189,6 +250,7 @@ async function loadEvents(page = eventPage.page) {
 }
 
 async function saveConfiguration() {
+  if (customSource.value && remote.value) return
   if (!(form.reid_threshold > 0 && form.reid_threshold <= 1)) {
     setNotice('外貌相似度阈值需大于 0 且不超过 1')
     return
@@ -208,8 +270,8 @@ async function saveConfiguration() {
       trigger: form.trigger,
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
-      wake_on_trusted: form.wake_on_trusted,
-      require_eyes_open: form.require_eyes_open,
+      wake_on_trusted: !remote.value && form.wake_on_trusted,
+      require_eyes_open: !remote.value && form.require_eyes_open,
       eyes_idle_seconds: Number(form.eyes_idle_seconds),
       eyes_confirm_seconds: Number(form.eyes_confirm_seconds),
       wake_delay_seconds: Number(form.wake_delay_seconds),
@@ -219,34 +281,38 @@ async function saveConfiguration() {
     setNotice(form.enabled ? '屏幕守护已开启' : '屏幕守护已关闭')
     await loadStatus()
   } catch (error) {
-    setNotice(friendlyError(error))
+    setNotice(remote.value ? '保存失败，请刷新视频源，检查远程摄像头、识别引擎和守护设置后重试。' : friendlyError(error))
   } finally {
     busy.value = false
   }
 }
 
-async function testWake() {
+async function control(action) {
+  if (!canControl(action)) return
+  const name = target.value
+  if (action === 'lock' && !window.confirm(`立即锁定${name}的屏幕？锁定后需要通过系统验证才能解锁。`)) return
   busy.value = true
+  lockState.value = ''
   try {
-    await guardApi.wake()
-    setNotice('已发送点亮屏幕命令')
+    if (action === 'locked') {
+      lockRequest = new AbortController()
+      const timer = setTimeout(() => lockRequest.abort(), 10000)
+      try {
+        const result = await guardApi.locked(lockRequest.signal)
+        if (!lockRequest.signal.aborted) {
+          lockState.value = result.known === true && typeof result.locked === 'boolean'
+            ? (result.locked ? '已锁定' : '未锁定') : '未知，请检查锁屏状态查询权限后重试。'
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+      return
+    }
+    await guardApi[action]()
+    setNotice(action === 'wake' ? `已向${name}发送点亮命令，不会解锁屏幕。` : `已向${name}发送锁屏命令。`)
     await loadStatus()
-  } catch (error) {
-    setNotice(friendlyError(error))
-  } finally {
-    busy.value = false
-  }
-}
-
-async function testLock() {
-  if (!window.confirm('立即锁定本机屏幕？锁定后需要输入系统密码解锁。')) return
-  busy.value = true
-  try {
-    await guardApi.lock()
-    setNotice('已发送锁屏命令')
-    await loadStatus()
-  } catch (error) {
-    setNotice(friendlyError(error))
+  } catch {
+    setNotice(`${name}的${capabilities[action]}操作未能确认，请检查设备连接和操作权限后重试。`)
   } finally {
     busy.value = false
   }
@@ -281,38 +347,43 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  discoveryRequest?.abort()
+  lockRequest?.abort()
   clearTimeout(noticeTimer)
 })
 </script>
 
 <template>
   <div class="guard-page">
-    <p v-if="notice" class="notice">{{ notice }}</p>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
     <section class="panel">
       <header class="head">
         <div>
           <h3>屏幕守护</h3>
           <p class="muted">
-            守护服务按所选触发条件锁定本机屏幕，关闭浏览器后仍然生效。
+            <template v-if="savedSource">当前守护目标：<strong>{{ target }}</strong>。关闭浏览器不影响后台守护。</template>
+            <template v-else>正在确认守护目标。</template>
           </p>
         </div>
         <span class="state" :class="stateClass">
           <i class="dot"></i>{{ stateText }}
         </span>
       </header>
-      <p v-if="status.detail" class="muted">状态：{{ status.detail }}</p>
+      <p v-if="savedRemote" class="muted">已保存的视频源：{{ savedSource }}</p>
+      <p v-if="status.detail && !savedRemote" class="muted">状态：{{ status.detail }}</p>
       <p v-if="unavailable" class="error">无法获取守护状态，正在重试。请检查网络和服务是否正常。</p>
-      <p v-else-if="status.last_error" class="error">守护服务遇到异常，请检查视频源、模型及服务日志。</p>
+      <p v-else-if="status.last_error" class="error">守护服务遇到异常，请刷新视频源并检查设备连接、权限和识别模型。</p>
 
       <div class="actions">
-        <button class="primary" :disabled="busy" @click="testLock">立即测试锁屏</button>
-        <button :disabled="busy || !status.waker" @click="testWake">立即测试点亮</button>
-        <span class="muted">
-          用于验证锁屏 / 点亮命令是否可用，不需要摄像头。
-          <template v-if="!status.waker">当前平台没有可用的点亮方式。</template>
-        </span>
+        <button class="primary" :disabled="!canControl('lock')" @click="control('lock')">立即测试锁屏</button>
+        <button :disabled="!canControl('wake')" @click="control('wake')">立即测试点亮</button>
+        <button :disabled="!canControl('locked')" @click="control('locked')">查询锁屏状态</button>
+        <span v-if="lockState" role="status">上次查询：{{ lockState }}</span>
       </div>
+      <p v-if="savedSource && sourceChanged" class="error">视频源尚未保存。请先保存设置或恢复原视频源，再操作屏幕。预览仍显示已保存的视频源。</p>
+      <p v-else-if="savedRemote && !savedAgent && !discovering && !discoveryError" class="error">未找到当前远程设备，请核对服务器上的设备别名并刷新视频源。</p>
+      <p v-else-if="savedSource" class="muted">测试不需要开启守护。点亮屏幕不会解锁。<template v-if="savedRemote">仅可使用远程设备已启用的功能。</template><template v-else-if="!status.waker">本机不支持点亮屏幕。</template></p>
     </section>
 
     <GuardMonitor :status="status" :frame="frame" :unavailable="unavailable" />
@@ -320,7 +391,39 @@ onUnmounted(() => {
     <section class="panel">
       <header class="head">
         <h3>守护设置</h3>
+        <button :disabled="busy || discovering" @click="loadSources">{{ discovering ? '正在刷新…' : '刷新视频源' }}</button>
       </header>
+      <div class="field">
+        <label for="guard-source">视频源</label>
+        <select id="guard-source" v-model="sourceSelection" :disabled="busy || !savedSource">
+          <option v-for="option in sourceChoices" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+          <option value="__custom__">自定义…（本机设备路径 / 图片自测）</option>
+        </select>
+        <input
+          v-if="customSource"
+          v-model="form.source"
+          :disabled="busy"
+          placeholder="/dev/video0 或 image:/绝对路径/照片.jpg"
+          spellcheck="false"
+          @input="dirty = true"
+        />
+        <p class="muted">{{ sourceHint }}</p>
+        <p v-if="discoveryError" class="error" role="alert">{{ discoveryError }}</p>
+      </div>
+      <section v-if="agents.length" class="agents" aria-label="远程桌面" aria-live="polite" :aria-busy="discovering">
+        <div v-for="agent in agents" :key="agent.alias" class="agent">
+          <strong>{{ agent.alias }}<template v-if="agent === savedAgent"> · 当前目标</template></strong>
+          <div>
+            <span :class="agent.status === 'ok' ? 'online' : 'failed'">{{ agentHints.get(agent.status) || '状态未知，请刷新视频源。' }}</span>
+            <p v-if="!['offline', 'tls_error'].includes(agent.status)" class="muted">
+              可选摄像头 {{ agent.camera_count }} 台 · 已启用：{{ capabilityText(agent) }}
+              <template v-if="agent.status === 'ok' && !agent.capabilities?.includes('lock')">。请先在远程设备启用锁屏权限，否则不能自动锁屏。</template>
+            </p>
+          </div>
+        </div>
+      </section>
       <div class="setting-row">
         <div>
           <strong>启用屏幕守护</strong>
@@ -392,23 +495,26 @@ onUnmounted(() => {
       <div class="setting-row">
         <div>
           <strong>授信人出现时点亮屏幕</strong>
-          <p class="muted">
+          <p v-if="remote" class="muted">远程桌面不支持自动点亮。若已启用点亮权限，保存后可手动测试。</p>
+          <p v-else class="muted">
             屏幕锁定或熄屏时，如果镜头前出现信任名单中的人并持续一段时间，自动点亮显示器；
             确认已锁屏时会顺便按一次回车，直接显示密码/解锁输入框。
             只点亮屏幕，<strong>不会解除锁定</strong>，仍需密码或系统生物识别解锁。
           </p>
         </div>
         <label class="switch">
-          <input v-model="form.wake_on_trusted" type="checkbox" :disabled="!status.waker" @change="dirty = true" />
+          <input type="checkbox" :checked="localDraft && form.wake_on_trusted" :disabled="!localDraft || !status.waker"
+            @change="form.wake_on_trusted = $event.target.checked; dirty = true" />
           <span class="slider"></span>
         </label>
       </div>
-      <p v-if="status.waker" class="muted">当前唤醒方式：{{ status.waker }}</p>
-      <p v-else class="muted">
+      <p v-if="!remote && savedRemote" class="muted">请先保存本机视频源，再设置自动点亮和闭眼判定。</p>
+      <p v-else-if="localDraft && status.waker" class="muted">当前唤醒方式：{{ status.waker }}</p>
+      <p v-else-if="localDraft" class="muted">
         当前平台不支持自动唤醒（Wayland/Windows 无标准接口）；可设置
         <code>FACE_RECOGNITION_WAKE_COMMAND</code> 指定唤醒命令。
       </p>
-      <div v-if="form.wake_on_trusted" class="field-row">
+      <div v-if="localDraft && form.wake_on_trusted" class="field-row">
         <div class="field">
           <label for="guard-wake-delay">唤醒延迟（秒）</label>
           <input
@@ -438,7 +544,8 @@ onUnmounted(() => {
       <div class="setting-row">
         <div>
           <strong>闭眼时视为不在场</strong>
-          <p class="muted">
+          <p v-if="remote" class="muted">远程桌面无法使用本机键鼠空闲状态，不支持闭眼判定。</p>
+          <p v-else class="muted">
             信任名单里的人闭着眼睛休息时，不再算作「有授信人在场」；配合「画面中没有授信的人」
             触发条件即可在闭眼休息时自动锁屏。眼睛睁开的判定来自识别引擎的
             <code>open_closed_eye.onnx</code> 模型。
@@ -446,18 +553,18 @@ onUnmounted(() => {
         </div>
         <label class="switch">
           <input
-            v-model="form.require_eyes_open"
+            :checked="localDraft && form.require_eyes_open"
             type="checkbox"
-            :disabled="!status.eyes_open_supported"
-            @change="dirty = true"
+            :disabled="!localDraft || !status.eyes_open_supported"
+            @change="form.require_eyes_open = $event.target.checked; dirty = true"
           />
           <span class="slider"></span>
         </label>
       </div>
-      <p v-if="!status.eyes_open_supported" class="muted">
+      <p v-if="localDraft && !status.eyes_open_supported" class="muted">
         识别引擎未加载眼睛状态模型，当前无法启用闭眼判定（模型会在首次启动时自动下载）。
       </p>
-      <div v-if="form.require_eyes_open && status.eyes_open_supported" class="field-row">
+      <div v-if="localDraft && form.require_eyes_open && status.eyes_open_supported" class="field-row">
         <div class="field">
           <label for="guard-eyes-idle">键鼠空闲门控（秒）</label>
           <input
@@ -484,24 +591,6 @@ onUnmounted(() => {
           />
           <p class="muted">连续多帧判为闭眼、且持续这么久才算「不在场」，避免单帧误判导致锁屏。</p>
         </div>
-      </div>
-
-      <div class="field">
-        <label for="guard-source">视频源</label>
-        <select id="guard-source" v-model="sourceSelection">
-          <option v-for="option in sourceChoices" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-          <option value="__custom__">自定义…（设备路径 / 图片自测 / RTSP）</option>
-        </select>
-        <input
-          v-if="sourceSelection === '__custom__'"
-          v-model="form.source"
-          placeholder="/dev/video0 或 image:/绝对路径/照片.jpg"
-          spellcheck="false"
-          @input="dirty = true"
-        />
-        <p class="muted">{{ sourceHint }}</p>
       </div>
 
       <div class="field-row">
@@ -627,8 +716,9 @@ onUnmounted(() => {
       </p>
 
       <div class="actions">
-        <button class="primary" :disabled="busy || !status.trigger" @click="saveConfiguration">{{ busy ? '正在保存…' : '保存设置' }}</button>
-        <span class="muted">锁屏方式：{{ status.locker || '未检测到可用的锁屏命令' }}</span>
+        <button class="primary" :disabled="busy || !status.trigger || !form.source.trim() || (customSource && remote)" @click="saveConfiguration">保存设置</button>
+        <span v-if="sourceChanged" class="muted">保存后守护目标：{{ remote ? `远程桌面 ${aliasOf(form.source) || '未知'}` : '服务器本机' }}</span>
+        <span v-else-if="localDraft" class="muted">锁屏方式：{{ status.locker || '未检测到可用的锁屏命令' }}</span>
       </div>
     </section>
 
@@ -686,9 +776,12 @@ onUnmounted(() => {
 .table-wrap table { min-width: 720px; }
 
 .notice {
+  position: sticky;
+  top: 84px;
+  z-index: 2;
   border-radius: 8px;
   padding: 10px 14px;
-  background: rgba(37, 99, 235, 0.08);
+  background: var(--bg);
   color: var(--primary-dark);
 }
 
@@ -761,6 +854,16 @@ onUnmounted(() => {
   gap: 12px;
   margin-top: 16px;
 }
+
+.agents { margin-top: 12px; background: var(--bg); padding: 0 12px; border-radius: 8px; }
+.agent { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; padding: 12px 0; font-size: 14px; }
+.agent + .agent { border-top: 1px solid var(--line); }
+.agent strong { flex: 0 1 160px; }
+.agent div { flex: 1 1 320px; }
+.agent p { margin: 4px 0 0; }
+.online { color: var(--ok); }
+.failed { color: var(--danger); }
+.switch input:disabled + .slider { opacity: .55; cursor: not-allowed; }
 
 .setting-row {
   display: flex;
@@ -937,6 +1040,7 @@ td.failed {
 }
 
 @media (max-width: 900px) {
+  .notice { top: 12px; }
   :global(body:has(.guard-page) .topbar) { flex-wrap: wrap; gap: 8px; padding: 10px 12px; position: static; }
   :global(body:has(.guard-page) .topbar nav) { order: 3; flex-wrap: wrap; }
   :global(body:has(.guard-page) .topbar nav a) { display: inline-flex; align-items: center; padding: 6px 9px; min-height: 44px; }

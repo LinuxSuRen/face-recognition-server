@@ -38,12 +38,12 @@ images are stored with their 128-d normalized embeddings.
 - **RTSP enrollment**: the first qualified face requires a manual
   confirmation, then up to 5 samples are auto-collected with pose hints, a
   2-second minimum interval and similarity-based skipping.
-- **Screen guard** (屏幕守护): an optional background watch of one local
+- **Screen guard** (屏幕守护): an optional background watch of one local or remote
   camera that **locks the desktop** when a face that is not enrolled stays
   in front of it — with a trigger delay, a cooldown and an audited frame
   snapshot per lock. When a trusted person comes back in front of the locked
   screen the guard can **wake the display again** (the session stays locked).
-  The login page can **reuse the guard's camera stream**, so face login keeps
+  The login page can **reuse the local guard camera stream**, so face login keeps
   working while the guard owns the device.
 - **Stranger auto-enrollment**: unknown faces seen repeatedly are promoted to
   employee profiles (flagged `auto_enrolled`); the screen guard deliberately
@@ -266,7 +266,7 @@ current mode without opening a stream. This is not a measured inference rate.
 
 ## Screen guard (auto-lock)
 
-屏幕守护 watches one local camera in the background and locks the desktop
+屏幕守护 watches one camera in the background and locks the corresponding desktop
 when its **trigger condition** holds. Who counts as a trusted person is
 configurable too (信任名单):
 
@@ -361,6 +361,65 @@ stored in the database, so they survive restarts:
 | 外貌相似度阈值 | `0.5` | minimum cosine similarity for a body match (`guard_reid_threshold`, above 0 and at most 1) |
 | 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
 | 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
+
+### Remote desktop agent (optional)
+
+Run [Desktop Agent](https://github.com/LinuxSuRen/desktop-agent/releases/tag/v0.1.0)
+in the logged-in desktop session. Face initiates the connection. In **屏幕守护 → 守护设置**,
+click **刷新视频源** to see each configured desktop's connection status, capabilities
+and cameras. Choose a source and save before testing controls. See the
+[connection guide and end-to-end tests](docs/desktop-agent.md) for Docker Desktop,
+certificate troubleshooting and the diagnostics response.
+
+For a guard running on a different machine from the camera, set
+`FACE_RECOGNITION_DESKTOP_AGENTS` to the **path** of a JSON file and restart
+the server. Leave it unset for local-only use. Example:
+
+```json
+{
+  "office": {
+    "address": "desktop.example:9443",
+    "ca": "/etc/face/desktop-ca.pem",
+    "cert": "/etc/face/face-client.pem",
+    "key": "/etc/face/face-client.key",
+    "server_name": "desktop.example"
+  }
+}
+```
+
+Use a dedicated client identity trusted by the agent, restrict the private
+key to the service account and protect the config from modification. gRPC
+requires mutual TLS. `server_name` overrides the address host for certificate
+verification; there is no insecure mode. The server refuses to start with
+an agent file and `FACE_RECOGNITION_AUTH=disabled`. Grant the agent's camera,
+lock, locked and wake permissions as needed; screenshots are not required.
+
+As an administrator, select a camera from `GET /api/v1/guard/sources`.
+The source is `agent://alias/<escaped-id>`: use the returned value verbatim
+(one URL-escaped segment, e.g. `/dev/video0` becomes `%2Fdev%2Fvideo0`).
+Aliases are case-sensitive and must match `[A-Za-z0-9][A-Za-z0-9_-]*`.
+For example, with an existing admin session cookie jar:
+
+```bash
+curl -b "$COOKIES" -X PUT -H 'Content-Type: application/json' \
+  -d '{"source":"agent://office/%2Fdev%2Fvideo0","wake_on_trusted":false,"require_eyes_open":false,"enabled":true}' \
+  "$BASE/api/v1/guard/configuration"
+curl -b "$COOKIES" "$BASE/api/v1/guard/locked"
+curl -b "$COOKIES" -X POST "$BASE/api/v1/guard/wake"
+```
+
+The selected alias controls streaming, automatic and manual locking, lock
+status and explicit wake. A missing alias, denied permission or disconnect
+**never** redirects to the server's own desktop. `known:false` means the
+lock state could not be verified, not that the desktop is unlocked. Wake
+never unlocks a session. Remote sources cannot use automatic wake, the
+local keyboard/mouse idle policy or server-camera login and its preview.
+The admin guard preview and audit snapshots still contain remote images.
+
+The generated Go bindings in `internal/desktop/pb` are copied from
+`desktop-agent/api/v1` (desktop.v1); update both generated files together
+when the contract changes. Run `go test ./internal/guard -run TestDesktopAgentMTLS`
+to check the integration with an ephemeral mutual-TLS server and simulated camera.
 
 ### Green or tinted video
 
@@ -521,6 +580,7 @@ vault from then on.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FACE_RECOGNITION_ADDR` | `:8080` | HTTP listen address; when the port is already in use the server logs a warning and drifts to a free OS-assigned port on the same host |
+| `FACE_RECOGNITION_DESKTOP_AGENTS` | unset | path to the [desktop alias and mutual TLS configuration](docs/desktop-agent.md); requires session auth |
 | `FACE_RECOGNITION_DB` | `data/faces.sqlite3` | SQLite database file |
 | `FACE_RECOGNITION_MODELS` | `models` | directory with the ONNX models |
 | `FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD` | `enabled` | download missing ONNX models on boot (`disabled` for air-gapped hosts) |
@@ -577,6 +637,8 @@ All list endpoints share the pagination contract
 | DELETE | `/api/v1/rtsp/sessions/{id}` | stop the session |
 | GET | `/api/v1/models/status` | background model download progress, errors and paths (logged-in) |
 | GET | `/api/v1/guard/status` | screen guard state, camera verdict, configuration (admin) |
+| GET | `/api/v1/guard/sources` | local and configured agent cameras (admin) |
+| GET | `/api/v1/guard/locked` | current target's lock state: `known`, `locked` (admin) |
 | PUT | `/api/v1/guard/configuration` | enable/disable, video source, delay, cooldown (admin) |
 | POST | `/api/v1/guard/lock` | lock the screen now — the test button (admin) |
 | GET | `/api/v1/guard/frame` | newest camera frame as JPEG (admin) |
