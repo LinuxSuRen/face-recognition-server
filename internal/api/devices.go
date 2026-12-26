@@ -27,8 +27,24 @@ type deviceHub interface {
 
 type deviceAPI struct {
 	db     *store.Store
-	hub    deviceHub
+	fleet  *fleet.Manager
+	hub    deviceHub // test injection; nil in production
 	logger *slog.Logger
+}
+
+// liveHub resolves the running listener, or nil when the fleet feature is
+// disabled. The listener can be started or stopped from the admin UI, so it is
+// resolved per request rather than captured once at router construction.
+func (api deviceAPI) liveHub() deviceHub {
+	if api.fleet != nil {
+		// Hub returns a concrete *fleet.Hub; do not wrap a nil pointer into
+		// the interface or the == nil check in handle would never fire.
+		if h := api.fleet.Hub(); h != nil {
+			return h
+		}
+		return nil
+	}
+	return api.hub
 }
 
 type deviceRow struct {
@@ -66,7 +82,8 @@ func (api deviceAPI) handle(op string) http.HandlerFunc {
 			deviceError(w, 401, "DEVICE-1001", "请使用有效账号登录后再试")
 			return
 		}
-		if user == nil || api.hub == nil {
+		hub := api.liveHub()
+		if user == nil || hub == nil {
 			if op == "list" {
 				writeJSON(w, 200, deviceList{PageResponse: PageResponse{Data: []deviceRow{}, Page: 1, PageSize: devicePageSize}})
 			} else {
@@ -84,7 +101,7 @@ func (api deviceAPI) handle(op string) http.HandlerFunc {
 				return
 			}
 		}
-		if err := api.run(w, r, user, op); err != nil {
+		if err := api.run(w, r, user, op, hub); err != nil {
 			api.failure(w, op, err)
 		}
 	}
@@ -99,7 +116,7 @@ func emptyDeviceRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == io.EOF || (err == nil && empty != nil && dec.Decode(new(any)) == io.EOF)
 }
 
-func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.User, op string) error {
+func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.User, op string, hub deviceHub) error {
 	ctx := r.Context()
 	switch op {
 	case "list":
@@ -114,7 +131,7 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		page, items := devicePage(r, devices)
 		rows := make([]deviceRow, 0, len(items))
 		for _, d := range items {
-			st := api.hub.Status(d.ID)
+			st := hub.Status(d.ID)
 			if d.OwnerID != user.ID {
 				st.Locked = nil
 			}
@@ -128,7 +145,7 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 			deviceError(w, 403, "DEVICE-1009", "请使用安全连接或在服务器本机生成注册令牌")
 			return nil
 		}
-		token, err := api.hub.Issue(ctx, user.ID)
+		token, err := hub.Issue(ctx, user.ID)
 		if err != nil {
 			return err
 		}
@@ -168,14 +185,14 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		}{PageResponse{Data: items, Total: total, Page: page.Page, PageSize: page.PageSize}, selected})
 		return nil
 	case "analysis":
-		writeJSON(w, 200, api.hub.Analysis(id))
+		writeJSON(w, 200, hub.Analysis(id))
 		return nil
 	case "frame":
 		key := r.URL.Query().Get("analysis_id")
 		if key == "" || len(key) > 64 {
 			return store.ErrDeviceNotFound
 		}
-		frame := api.hub.Frame(id, key)
+		frame := hub.Frame(id, key)
 		if len(frame) == 0 {
 			deviceError(w, 404, "DEVICE-1011", "画面已过期，请等待下一帧")
 			return nil
@@ -213,14 +230,14 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		if err := api.db.SaveDevicePolicy(ctx, id, policy); err != nil {
 			return err
 		}
-		api.hub.Apply(id)
+		hub.Apply(id)
 	case "revoke":
 		if err := api.db.RevokeDevice(ctx, id); err != nil {
 			return err
 		}
-		api.hub.Apply(id)
+		hub.Apply(id)
 	case "lock", "wake":
-		if err := api.hub.Control(ctx, id, op); err != nil {
+		if err := hub.Control(ctx, id, op); err != nil {
 			return err
 		}
 	default:
