@@ -3,6 +3,7 @@ import {computed, inject, nextTick, onMounted, onUnmounted, ref, watch} from 'vu
 import {devicesApi} from '../api'
 import DeviceRegistration from '../components/DeviceRegistration.vue'
 import DevicePolicy from '../components/DevicePolicy.vue'
+import FleetSettings from '../components/FleetSettings.vue'
 
 const account = inject('account')
 const admin = computed(() => account.role === 'admin')
@@ -151,8 +152,14 @@ async function run(device, action) {
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="!account.checked || (enabled === null && loading)" class="muted">正在加载设备…</p>
-    <p v-else-if="!available || enabled === false">多设备守护尚未启用。请联系管理员开启账号登录并配置设备服务地址。<span v-if="admin">设置 FACE_RECOGNITION_FLEET_ADDR 后重启服务。</span></p>
-    <template v-else-if="enabled">
+    <p v-else-if="!available">多设备守护尚未启用。请先开启账号登录并登录后使用。</p>
+    <template v-else>
+      <details v-if="admin" class="fleet-config">
+        <summary>设备服务设置</summary>
+        <FleetSettings @changed="load" />
+      </details>
+      <p v-if="enabled === false" class="muted">多设备守护尚未启用。<template v-if="admin">请在「设备服务设置」中填写设备服务地址并开启，保存后立即生效。</template><template v-else>请联系管理员开启设备服务。</template></p>
+      <template v-else-if="enabled">
       <p class="muted">请先在 <router-link to="/me">我的人脸</router-link> 录入人脸，再启用守护。点亮屏幕不会解锁。<span v-if="admin">其他用户的设备仅支持修改策略和吊销。</span></p>
       <DeviceRegistration v-if="registering" />
       <p v-if="!devices.length && !error" class="empty">暂无设备，点击「添加设备」查看注册步骤。</p>
@@ -187,6 +194,7 @@ async function run(device, action) {
         <button :disabled="loading || page * pageSize >= total" @click="load(page + 1)">下一页</button>
       </footer>
     </template>
+    </template>
     <dialog ref="modal" aria-labelledby="device-title" @close="close">
       <template v-if="selected">
         <header class="row">
@@ -218,6 +226,8 @@ h3 { margin: 0; font-size: 18px; }
 .row, article { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tools { margin-left: auto; }
 .empty { padding: 32px 0; color: var(--muted); text-align: center; }
+.fleet-config { margin: 8px 0 16px; }
+.fleet-config summary { cursor: pointer; color: var(--text); font-weight: 600; padding: 8px 0; }
 article { padding: 16px 0; border-top: 1px solid var(--line); gap: 16px; }
 .info { flex: 1 1 280px; min-width: 0; }
 .info p { margin: 4px 0; }

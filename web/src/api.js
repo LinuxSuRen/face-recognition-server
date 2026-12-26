@@ -227,6 +227,15 @@ export const guardApi = {
   },
 }
 
+export const fleetApi = {
+  configuration(signal) {
+    return request('/api/v1/fleet/configuration', {signal, cache: 'no-store'})
+  },
+  updateConfiguration(body) {
+    return request('/api/v1/fleet/configuration', {method: 'PUT', body: JSON.stringify(body)})
+  },
+}
+
 export const authApi = {
   cameraStatus(signal) {
     return request('/api/v1/auth/camera', {signal, cache: 'no-store'})
