@@ -13,7 +13,7 @@ async function request(path, options = {}) {
   const data = text ? JSON.parse(text) : null
   if (!response.ok) {
     const detail = data && data.detail ? data.detail : `请求失败（HTTP ${response.status}）`
-    throw new Error(detail)
+    throw Object.assign(new Error(detail), {code: data?.code, status: response.status})
   }
   return data
 }
@@ -30,6 +30,30 @@ function queryString(params = {}) {
 }
 
 export const api = {request}
+
+async function deviceRequest(path, signal, method = 'GET', body) {
+  const timeout = AbortSignal.timeout(15000)
+  try {
+    return await request(`/api/v1/devices${path}`, {
+      method, body: JSON.stringify(body), cache: 'no-store', signal: AbortSignal.any([signal, timeout]),
+    })
+  } catch (error) {
+    if (/^DEVICE-\d{4}$/.test(error.code)) throw new Error(`[${error.code}] ${error.message}`)
+    if (error.status === 401) throw new Error('[DEVICE-401] 登录已过期，请重新登录')
+    if (timeout.aborted) throw new Error('[DEVICE-408] 请求超时，请刷新并确认设备状态')
+    throw new Error('[DEVICE-500] 设备服务暂时不可用，请检查网络或联系管理员')
+  }
+}
+
+export const devicesApi = {
+  list: (params, signal) => deviceRequest(queryString(params), signal),
+  issue: signal => deviceRequest('/tokens', signal, 'POST'),
+  events: (id, params, signal) => deviceRequest(`/${encodeURIComponent(id)}/events${queryString(params)}`, signal),
+  savePolicy: (id, policy, signal) => deviceRequest(`/${encodeURIComponent(id)}/policy`, signal, 'PUT', policy),
+  lock: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}/lock`, signal, 'POST'),
+  wake: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}/wake`, signal, 'POST'),
+  revoke: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}`, signal, 'DELETE'),
+}
 
 export const facesApi = {
   listEmployees(params) {

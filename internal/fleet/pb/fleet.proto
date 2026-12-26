@@ -1,0 +1,26 @@
+syntax = "proto3";
+package fleet.v1;
+option go_package="github.com/linuxsuren/desktop-agent/api/fleet;pb";
+service Fleet {
+  rpc Register(Registration) returns (Identity);
+  rpc Connect(stream Report) returns (stream Command);
+}
+message Registration { string token=1; string name=2; string platform=3; bytes csr_pem=4; }
+message Identity { int64 device_id=1; bytes cert_pem=2; }
+message Info {
+  repeated string capabilities=1;
+  repeated string cameras=2;
+  optional bool locked=3; // absent when unsupported, denied or unavailable
+}
+message Result { string request_id=1; bool ok=2; }
+message Frame { bytes jpeg=1; string configuration_id=2; int64 captured_ms=3; }
+message Report {
+  oneof body { Info hello=1; Info heartbeat=2; Result result=3; Frame frame=4; }
+}
+message Command {
+  string request_id=1;
+  string action=2; // configure, lock, wake or ping (ping needs no result)
+  string camera_id=3; // empty stops capture
+  int32 fps=4;
+  int64 expires_ms=5;
+}

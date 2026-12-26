@@ -23,6 +23,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/desktop"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	_ "github.com/LinuxSuRen/face-recognition-server/internal/engine/onnxrt" // registers the CGO backend when built with cgo
+	"github.com/LinuxSuRen/face-recognition-server/internal/fleet"
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/models"
 	"github.com/LinuxSuRen/face-recognition-server/internal/recognizer"
@@ -152,6 +153,19 @@ func main() {
 		}
 	}
 
+	var devices *fleet.Hub
+	if addr := os.Getenv("FACE_RECOGNITION_FLEET_ADDR"); addr != "" {
+		if !authEnabled {
+			logger.Error("[fleet] session authentication required")
+			os.Exit(1)
+		}
+		devices, err = fleet.Start(ctx, addr, os.Getenv("FACE_RECOGNITION_FLEET_HOSTS"), cfg.DBPath+".fleet", faceStore, engineHolder, cfg.KnownThreshold)
+		if err != nil {
+			logger.Error("[fleet] start failed", "error", err)
+			os.Exit(1)
+		}
+		defer devices.Close()
+	}
 	secure := secureweb.New(cfg.DBPath+".https", logger)
 	server := &http.Server{
 		Addr: cfg.Addr,
@@ -165,6 +179,7 @@ func main() {
 			Models:      downloader,
 			RTSP:        rtspManager,
 			Guard:       guardManager,
+			Fleet:       devices,
 			AuthEnabled: authEnabled,
 			OIDC:        config.LoadOIDC(),
 		}),

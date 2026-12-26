@@ -7,6 +7,7 @@ import LoginView from './views/LoginView.vue'
 import AdminView from './views/AdminView.vue'
 import MeView from './views/MeView.vue'
 import GuardView from './views/GuardView.vue'
+import DevicesView from './views/DevicesView.vue'
 import ModelsView from './views/ModelsView.vue'
 import './style.css'
 
@@ -20,6 +21,7 @@ const router = createRouter({
     {path: '/admin', component: AdminView},
     {path: '/me', component: MeView},
     {path: '/guard', component: GuardView},
+    {path: '/devices', component: DevicesView},
     {path: '/models', component: ModelsView},
   ],
 })
