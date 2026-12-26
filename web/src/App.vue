@@ -76,6 +76,7 @@ watch(() => route.path, () => {
       <router-link v-if="account.role === 'admin'" to="/guard">屏幕守护</router-link>
       <router-link v-if="account.role === 'admin'" to="/admin">系统管理</router-link>
       <router-link to="/me">我的人脸</router-link>
+      <router-link to="/models">模型下载</router-link>
     </nav>
     <span class="topbar-right">
       <span

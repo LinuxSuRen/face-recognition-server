@@ -369,8 +369,12 @@ type Options struct {
 	// EyesOpenSupported reports whether the engine can classify eye state;
 	// RequireEyesOpen is rejected when it cannot.
 	EyesOpenSupported bool
-	RecordEvent       EventRecorder
-	AnalysisEvery     time.Duration
+	// EngineReady reports whether a usable inference engine is loaded right
+	// now. It lets the manager start once a background model download has
+	// finished without restarting the process. Defaults to Analyzer != nil.
+	EngineReady   func() bool
+	RecordEvent   EventRecorder
+	AnalysisEvery time.Duration
 	// NewSource overrides the source factory (tests).
 	NewSource SourceFactory
 	// Now overrides the clock (tests).
@@ -384,6 +388,7 @@ type Manager struct {
 	previewTimer  *time.Timer
 	logger        *slog.Logger
 	analyzer      Analyzer
+	engineReady   func() bool
 	locker        screenlock.Locker
 	waker         screenlock.Waker
 	eyesSupported bool
@@ -410,12 +415,16 @@ func New(opts Options) *Manager {
 		analysisEvery: opts.AnalysisEvery,
 		now:           opts.Now,
 		settings:      opts.Settings.withDefaults(),
+		engineReady:   opts.EngineReady,
 	}
 	if manager.analysisEvery <= 0 {
 		manager.analysisEvery = DefaultAnalysisEvery
 	}
 	if manager.now == nil {
 		manager.now = time.Now
+	}
+	if manager.engineReady == nil {
+		manager.engineReady = func() bool { return manager.analyzer != nil }
 	}
 	return manager
 }
@@ -437,7 +446,7 @@ func (m *Manager) Check(settings Settings) error {
 	if !settings.Enabled {
 		return nil
 	}
-	if m.analyzer == nil {
+	if !m.engineReady() {
 		return errors.New("识别引擎未加载，无法启用屏幕守护")
 	}
 	if m.locker == nil {
@@ -500,7 +509,7 @@ func (m *Manager) start() error {
 	if !settings.Enabled {
 		return errors.New("屏幕守护未启用")
 	}
-	if m.analyzer == nil {
+	if !m.engineReady() {
 		return errors.New("识别引擎未加载，无法启用屏幕守护")
 	}
 	if m.locker == nil {

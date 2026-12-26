@@ -140,7 +140,7 @@ func (api *authAPI) session(w http.ResponseWriter, r *http.Request) {
 // can verify independent facial micro-movement (anti photo/replay).
 func (api *authAPI) faceLogin(w http.ResponseWriter, r *http.Request) {
 	livenessEnabled := api.deps.Store.GetSettingBool(r.Context(), "liveness_enabled", false)
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -326,7 +326,7 @@ func (api *authAPI) addMyFace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -634,7 +634,7 @@ func (api *authAPI) verify(w http.ResponseWriter, r *http.Request, _ *store.APIT
 		writeError(w, http.StatusUnprocessableEntity, "缺少 subject 字段（员工工号）")
 		return
 	}
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -714,7 +714,7 @@ func (api *authAPI) identify(w http.ResponseWriter, r *http.Request, _ *store.AP
 		writeError(w, status, err.Error())
 		return
 	}
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
@@ -777,7 +777,7 @@ func (api *authAPI) enroll(w http.ResponseWriter, r *http.Request, _ *store.APIT
 	if name == "" {
 		name = subject
 	}
-	if api.deps.Engine == nil {
+	if !engineReady(api.deps.Engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}

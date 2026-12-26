@@ -61,6 +61,9 @@ const downloadAttempts = 4
 // same bytes cannot fix a digest mismatch, so it aborts immediately.
 var errIntegrity = errors.New("integrity check failed")
 
+// ProgressFunc reports the bytes written so far for one file mid-download.
+type ProgressFunc func(file string, written int64)
+
 // Artifact is one downloadable model file.
 type Artifact struct {
 	// File is the local name inside the models directory.
@@ -129,6 +132,12 @@ func Ensure(ctx context.Context, dir string, logger *slog.Logger) error {
 }
 
 func ensure(ctx context.Context, dir string, artifacts []Artifact, logger *slog.Logger) error {
+	return ensureProgressed(ctx, dir, artifacts, logger, nil)
+}
+
+// ensureProgressed is ensure with a progress hook that fires on every written
+// chunk; the Downloader uses it to surface live progress to the UI.
+func ensureProgressed(ctx context.Context, dir string, artifacts []Artifact, logger *slog.Logger, progress ProgressFunc) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating models directory %s: %w", dir, err)
 	}
@@ -137,7 +146,7 @@ func ensure(ctx context.Context, dir string, artifacts []Artifact, logger *slog.
 		if ready(target, artifact) {
 			continue
 		}
-		if err := download(ctx, artifact, target, logger); err != nil {
+		if err := download(ctx, artifact, target, logger, progress); err != nil {
 			return err
 		}
 	}
@@ -151,7 +160,7 @@ func ready(path string, artifact Artifact) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() == artifact.Size
 }
 
-func download(ctx context.Context, artifact Artifact, target string, logger *slog.Logger) error {
+func download(ctx context.Context, artifact Artifact, target string, logger *slog.Logger, progress ProgressFunc) error {
 	logger.Info("[models] downloading model",
 		"file", artifact.File, "bytes", artifact.Size, "url", artifact.URL)
 	var lastErr error
@@ -168,7 +177,7 @@ func download(ctx context.Context, artifact Artifact, target string, logger *slo
 			logger.Warn("[models] retrying download",
 				"file", artifact.File, "attempt", attempt, "delay", delay.String())
 		}
-		err := fetchOnce(ctx, artifact, target, logger)
+		err := fetchOnce(ctx, artifact, target, logger, progress)
 		if err == nil {
 			logger.Info("[models] model ready", "file", artifact.File, "bytes", artifact.Size)
 			return nil
@@ -184,7 +193,7 @@ func download(ctx context.Context, artifact Artifact, target string, logger *slo
 }
 
 // fetchOnce performs one download into target via a .part file.
-func fetchOnce(ctx context.Context, artifact Artifact, target string, logger *slog.Logger) error {
+func fetchOnce(ctx context.Context, artifact Artifact, target string, logger *slog.Logger, progress ProgressFunc) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, artifact.URL, nil)
 	if err != nil {
 		return fmt.Errorf("building request: %w", err)
@@ -204,12 +213,13 @@ func fetchOnce(ctx context.Context, artifact Artifact, target string, logger *sl
 		return fmt.Errorf("creating %s: %w", partial, err)
 	}
 	hasher := sha256.New()
-	progress := &progressWriter{
-		total:  artifact.Size,
-		logger: logger,
-		file:   artifact.File,
+	progressWriter := &progressWriter{
+		total:      artifact.Size,
+		logger:     logger,
+		file:       artifact.File,
+		onProgress: progress,
 	}
-	written, copyErr := io.Copy(io.MultiWriter(file, hasher, progress), response.Body)
+	written, copyErr := io.Copy(io.MultiWriter(file, hasher, progressWriter), response.Body)
 	closeErr := file.Close()
 	if copyErr != nil {
 		os.Remove(partial)
@@ -241,15 +251,19 @@ var httpClient = &http.Client{Timeout: 30 * time.Minute}
 
 // progressWriter logs each 25% step so a slow link visibly makes progress.
 type progressWriter struct {
-	total   int64
-	written int64
-	next    int64
-	logger  *slog.Logger
-	file    string
+	total      int64
+	written    int64
+	next       int64
+	logger     *slog.Logger
+	file       string
+	onProgress ProgressFunc
 }
 
 func (p *progressWriter) Write(chunk []byte) (int, error) {
 	p.written += int64(len(chunk))
+	if p.onProgress != nil {
+		p.onProgress(p.file, p.written)
+	}
 	step := p.total / 4
 	if step <= 0 || p.logger == nil {
 		return len(chunk), nil

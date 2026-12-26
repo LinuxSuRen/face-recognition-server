@@ -103,7 +103,7 @@ type sessionCreatePayload struct {
 }
 
 func (api *rtspAPI) createSession(w http.ResponseWriter, r *http.Request) {
-	if api.faces.engine == nil {
+	if !engineReady(api.faces.engine) {
 		writeError(w, http.StatusServiceUnavailable, engineUnavailableDetail)
 		return
 	}
