@@ -362,7 +362,12 @@ stored in the database, so they survive restarts:
 | 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
 | 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
 
-### Remote desktop agent (optional)
+### Multi-user desktop fleet (optional)
+
+For several people or computers sharing one Face service, use [outbound device registration](docs/fleet.md).
+Each desktop initiates a TLS connection. Users can run several independent guards, trust only their own account by default and opt into sharing. This requires a fleet-capable Agent, not v0.1.0.
+
+### Remote desktop agent (optional, single guard)
 
 Run [Desktop Agent](https://github.com/LinuxSuRen/desktop-agent/releases/tag/v0.1.0)
 in the logged-in desktop session. Face initiates the connection. In **屏幕守护 → 守护设置**,
@@ -581,6 +586,8 @@ vault from then on.
 | --- | --- | --- |
 | `FACE_RECOGNITION_ADDR` | `:8080` | HTTP listen address; when the port is already in use the server logs a warning and drifts to a free OS-assigned port on the same host |
 | `FACE_RECOGNITION_DESKTOP_AGENTS` | unset | path to the [desktop alias and mutual TLS configuration](docs/desktop-agent.md); requires session auth |
+| `FACE_RECOGNITION_FLEET_ADDR` | unset | optional [multi-device](docs/fleet.md) TLS gRPC listen address, e.g. `:9444`; requires session auth |
+| `FACE_RECOGNITION_FLEET_HOSTS` | `localhost,127.0.0.1` | comma-separated DNS names and IP addresses clients use to reach the fleet listener (certificate SANs) |
 | `FACE_RECOGNITION_DB` | `data/faces.sqlite3` | SQLite database file |
 | `FACE_RECOGNITION_MODELS` | `models` | directory with the ONNX models |
 | `FACE_RECOGNITION_MODELS_AUTO_DOWNLOAD` | `enabled` | download missing ONNX models on boot (`disabled` for air-gapped hosts) |

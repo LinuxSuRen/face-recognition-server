@@ -1,5 +1,5 @@
 <script setup>
-import {onMounted, reactive, ref, watch} from 'vue'
+import {onMounted, provide, reactive, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {adminApi, api} from './api'
 import {engineReasonText} from './errors'
@@ -8,7 +8,8 @@ const GITHUB_URL = 'https://github.com/LinuxSuRen/face-recognition-server'
 
 const health = reactive({loaded: false, engineReady: false, reason: '', version: ''})
 const bannerDismissed = ref(false)
-const account = reactive({checked: false, authenticated: false, username: '', role: ''})
+const account = reactive({checked: false, authenticated: false, authEnabled: false, id: null, username: '', role: ''})
+provide('account', account)
 
 const route = useRoute()
 const router = useRouter()
@@ -30,8 +31,10 @@ async function loadAccount() {
     const data = await adminApi.session()
     account.checked = true
     account.authenticated = Boolean(data.authenticated)
+    account.authEnabled = data.auth_enabled !== false
     const user = data.user
     if (user) {
+      account.id = user.id
       account.username = user.username
       account.role = user.role
     }
@@ -76,6 +79,7 @@ watch(() => route.path, () => {
       <router-link v-if="account.role === 'admin'" to="/guard">屏幕守护</router-link>
       <router-link v-if="account.role === 'admin'" to="/admin">系统管理</router-link>
       <router-link to="/me">我的人脸</router-link>
+      <router-link v-if="account.authEnabled" to="/devices">{{ account.role === 'admin' ? '设备管理' : '我的设备' }}</router-link>
       <router-link to="/models">模型下载</router-link>
     </nav>
     <span class="topbar-right">

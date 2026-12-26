@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
 	"github.com/LinuxSuRen/face-recognition-server/internal/config"
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/fleet"
 	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/httpui"
 	"github.com/LinuxSuRen/face-recognition-server/internal/models"
@@ -37,6 +39,8 @@ type Deps struct {
 	// Guard drives the optional local screen guard; a disabled manager is
 	// created when nil so the API surface stays uniform.
 	Guard *guard.Manager
+	// Fleet is optional and never falls back to the local guard.
+	Fleet *fleet.Hub
 	// Camera is the read side of the guarded camera, shared with face login.
 	// It defaults to Guard, whose manager implements the provider.
 	Camera guard.CameraProvider
@@ -100,12 +104,19 @@ func NewRouter(deps Deps) http.Handler {
 	registerFacesRoutes(mux, faces)
 	registerRTSPRoutes(mux, deps.RTSP, faces)
 	registerGuardRoutes(mux, deps)
+	devices := deviceAPI{db: deps.Store, logger: deps.Logger}
+	if deps.AuthEnabled && deps.Fleet != nil {
+		devices.hub = deps.Fleet
+	}
+	devices.register(mux)
 	registerAuthRoutes(mux, deps)
 	registerHTTPS(mux, deps)
 	registerModelsRoutes(mux, deps.Models)
 	mux.HandleFunc("/", spaHandler(deps))
 	return httpsGate(deps.HTTPS, sessionAuth(deps, mux))
 }
+
+type sessionUserKey struct{}
 
 // sessionAuth wraps the mux: management endpoints under /api/v1 require a
 // logged-in session (and admin-only routes an admin) when auth is enabled;
@@ -129,7 +140,7 @@ func sessionAuth(deps Deps, next *http.ServeMux) http.Handler {
 		if user.Role == auth.AdminRole {
 			r = r.WithContext(store.WithBindingAdmin(r.Context()))
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionUserKey{}, user)))
 	})
 }
 
