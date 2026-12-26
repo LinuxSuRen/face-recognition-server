@@ -232,11 +232,12 @@ func TestDeviceAuditCapPerDevice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.AddDeviceEvent(ctx, d.ID, "offline"); err != nil {
+	decision := DeviceDecision{Trigger: "no_face", Reason: "no_face", ElapsedMS: 3050, LockAfterSeconds: 3}
+	if err := s.AddDeviceDecision(ctx, d.ID, "lock", decision); err != nil {
 		t.Fatal(err)
 	}
 	events, err := s.DeviceEvents(ctx, d.ID)
-	if err != nil || len(events) != 200 || events[0].Kind != "offline" {
+	if err != nil || len(events) != 200 || events[0].Kind != "lock" || events[0].DeviceDecision != decision {
 		t.Fatalf("event count %d %v", len(events), err)
 	}
 	for i, e := range events {
@@ -249,5 +250,104 @@ func TestDeviceAuditCapPerDevice(t *testing.T) {
 	}
 	if got, err := s.DeviceEvents(ctx, other.ID); err != nil || len(got) != 1 || got[0].Kind != "registered" {
 		t.Fatalf("other device %+v %v", got, err)
+	}
+}
+
+func TestDeviceCandidates(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	d := testDevice(t, s, deviceUser(t, s, "owner"), "cert")
+	bob := deviceUser(t, s, "Bob")
+	alice, err := s.CreateUser(ctx, "alice", "小明_100%", "secret", "admin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := s.CreateUser(ctx, "private", "hidden", "", "user", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Policy.TrustedUserIDs = []int64{disabled.ID, bob, 999, alice.ID}
+	a := DeviceCandidate{ID: alice.ID, Username: "alice", DisplayName: "小明_100%"}
+	b := DeviceCandidate{ID: bob, Username: "Bob", DisplayName: "display name"}
+	want := []DeviceCandidate{{ID: disabled.ID}, b, {ID: 999}, a}
+	for _, tc := range []struct {
+		q           string
+		page, total int
+		data        []DeviceCandidate
+	}{
+		{"", 1, 2, []DeviceCandidate{a}}, {"", 2, 2, []DeviceCandidate{b}}, {"", 3, 2, []DeviceCandidate{}},
+		{" oB ", 1, 1, []DeviceCandidate{b}}, {"明_", 1, 1, []DeviceCandidate{a}}, {"%", 1, 1, []DeviceCandidate{a}},
+		{"hidden", 1, 0, []DeviceCandidate{}}, {"owner", 1, 0, []DeviceCandidate{}},
+	} {
+		data, selected, total, err := s.DeviceCandidates(ctx, d, tc.q, tc.page, 1)
+		if err != nil || total != tc.total || !reflect.DeepEqual(data, tc.data) || !reflect.DeepEqual(selected, want) {
+			t.Errorf("query %q page %d: data=%+v selected=%+v total=%d err=%v", tc.q, tc.page, data, selected, total, err)
+		}
+	}
+	raw, err := json.Marshal(a)
+	if err != nil || string(raw) != fmt.Sprintf(`{"id":%d,"username":"alice","display_name":"小明_100%%"}`, alice.ID) {
+		t.Fatalf("candidate JSON %s %v", raw, err)
+	}
+}
+
+func TestDeviceDecisionMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	open := func() *Store {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	d := testDevice(t, s, deviceUser(t, s, "owner"), "serial")
+	// Restore the original four-column schema around the existing registration.
+	if _, err := s.db.Exec(`ALTER TABLE device_events DROP COLUMN trigger;
+ ALTER TABLE device_events DROP COLUMN reason;
+ ALTER TABLE device_events DROP COLUMN elapsed_ms;
+ ALTER TABLE device_events DROP COLUMN lock_after_seconds;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	decision := DeviceDecision{Trigger: "no_known_face", Reason: "no_face", ElapsedMS: 3100, LockAfterSeconds: 3}
+	if err := s.AddDeviceDecision(ctx, d.ID, "lock", decision); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddDeviceEvent(ctx, d.ID, "offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	events, err := s.DeviceEvents(ctx, d.ID)
+	if err != nil || len(events) != 3 || events[2].Kind != "registered" || events[1].DeviceDecision != decision || events[0].Kind != "offline" {
+		t.Fatalf("events %+v %v", events, err)
+	}
+	for i, e := range events {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := map[string]any{}
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			if len(fields) != 8 || fields["trigger"] != "no_known_face" || fields["reason"] != "no_face" || fields["elapsed_ms"] != float64(3100) || fields["lock_after_seconds"] != float64(3) {
+				t.Fatalf("decision fields %s", raw)
+			}
+		} else if len(fields) != 4 {
+			t.Fatalf("unexpected decision data %s", raw)
+		}
+	}
+	var columns string
+	if err := s.db.QueryRow(`SELECT group_concat(name) FROM pragma_table_info('device_events')`).Scan(&columns); err != nil || columns != "id,device_id,kind,created_at,trigger,reason,elapsed_ms,lock_after_seconds" {
+		t.Fatalf("unexpected audit schema %s %v", columns, err)
 	}
 }

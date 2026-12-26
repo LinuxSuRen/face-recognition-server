@@ -41,7 +41,7 @@ type Guard struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	device  store.Device
-	command func(context.Context, string) error
+	command func(context.Context, string, store.DeviceDecision) error
 
 	queued                *list.Element
 	pending               []byte
@@ -50,6 +50,7 @@ type Guard struct {
 	busy                  bool
 	last, since, cooldown time.Time
 	autoLocked            bool
+	preview               preview
 }
 
 func New(ctx context.Context, db *store.Store, model engine.Engine, threshold float64) *Scheduler {
@@ -65,7 +66,7 @@ func (s *Scheduler) Wait() { s.wg.Wait() }
 
 // Attach replaces any previous generation for this device. At capacity or
 // on invalid input it returns nil, so the hub can stop unused video.
-func (s *Scheduler) Attach(ctx context.Context, d store.Device, command func(context.Context, string) error) *Guard {
+func (s *Scheduler) Attach(ctx context.Context, d store.Device, command func(context.Context, string, store.DeviceDecision) error) *Guard {
 	ctx, cancel := context.WithCancel(ctx)
 	d.Policy.TrustedUserIDs = slices.Clone(d.Policy.TrustedUserIDs)
 	g := &Guard{s: s, ctx: ctx, cancel: cancel, device: d, command: command, state: "connecting", last: time.Now()}
@@ -101,6 +102,7 @@ func (g *Guard) Close() {
 
 func (g *Guard) closeLocked() {
 	g.cancel()
+	g.clearPreviewLocked()
 	g.discardLocked()
 	if g.s.active[g.device.ID] == g {
 		delete(g.s.active, g.device.ID)
@@ -208,25 +210,30 @@ func (g *Guard) observe(at time.Time, v verdict, err error) {
 	} else if at.Sub(g.since) >= time.Duration(p.LockAfterSeconds)*time.Second && !at.Before(g.cooldown) {
 		action = "lock"
 	}
+	g.publishLocked(at, v)
 	if action != "" {
 		// Evidence received before the lock acknowledgement must never
 		// be interpreted as the trusted person's return afterwards.
 		g.discardLocked()
 		g.busy = true
 		g.s.wg.Add(1)
-		go g.issue(action, at)
+		var decision store.DeviceDecision
+		if action == "lock" {
+			decision = store.DeviceDecision{Trigger: p.Trigger, Reason: v.reason(), ElapsedMS: at.Sub(g.since).Milliseconds(), LockAfterSeconds: p.LockAfterSeconds}
+		}
+		go g.issue(action, at, decision)
 	}
 }
 
 // A slow device must not occupy the inference worker. At most one command
 // can be outstanding for a guard; only its own successful lock arms wake.
-func (g *Guard) issue(action string, at time.Time) {
+func (g *Guard) issue(action string, at time.Time, decision store.DeviceDecision) {
 	defer g.s.wg.Done()
 	ctx, cancel := context.WithDeadline(g.ctx, at.Add(maxGap))
 	defer cancel()
 	err := ctx.Err()
 	if err == nil && g.live() {
-		err = g.command(ctx, action)
+		err = g.command(ctx, action, decision)
 	}
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()

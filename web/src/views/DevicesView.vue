@@ -1,6 +1,8 @@
 <script setup>
 import {computed, inject, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {devicesApi} from '../api'
+import DeviceMonitor from '../components/DeviceMonitor.vue'
+import {lockDetails} from '../deviceGuard'
 import DeviceRegistration from '../components/DeviceRegistration.vue'
 import DevicePolicy from '../components/DevicePolicy.vue'
 
@@ -19,7 +21,9 @@ const notice = ref('')
 const error = ref('')
 const modal = ref(null)
 const selected = ref(null)
-const history = ref(false)
+const panel = ref('')
+const visible = ref(!document.hidden)
+const titles = {policy: '守护策略', history: '事件记录', monitor: '分析画面'}
 const events = ref([])
 const eventPage = ref(1)
 const eventTotal = ref(0)
@@ -70,6 +74,7 @@ async function load(target = page.value) {
 }
 
 function refresh() {
+  visible.value = !document.hidden
   if (!loading.value && !busy.value && !selected.value && enabled.value !== false) load()
 }
 watch(available, refresh, {immediate: true})
@@ -85,11 +90,12 @@ onUnmounted(() => {
   controller.abort()
 })
 
-async function open(device, showHistory = false) {
+async function open(device, view = 'policy') {
+  if (!device.mine && view !== 'policy') return
   selected.value = device
-  history.value = showHistory
+  panel.value = view
   notice.value = ''
-  if (showHistory) loadEvents(1)
+  if (view === 'history') loadEvents(1)
   await nextTick()
   modal.value?.showModal()
 }
@@ -142,7 +148,6 @@ async function run(device, action) {
   <section class="panel devices">
     <header class="row">
       <h3>{{ admin ? '设备管理' : '我的设备' }}</h3>
-      <span v-if="available" class="muted">我的用户 ID：{{ account.id }}</span>
       <div v-if="available" class="row tools">
         <button :disabled="loading || busy" @click="load()">刷新</button>
         <button v-if="enabled && !error" class="primary" :aria-expanded="registering" @click="registering = !registering">{{ registering ? '收起注册指南' : '添加设备' }}</button>
@@ -174,7 +179,8 @@ async function run(device, action) {
         <div class="row controls">
           <button :disabled="busy" @click="open(device)">守护策略</button>
           <template v-if="device.mine">
-            <button :disabled="busy" @click="open(device, true)">事件记录</button>
+            <button :disabled="busy" @click="open(device, 'monitor')">分析画面</button>
+            <button :disabled="busy" @click="open(device, 'history')">事件记录</button>
             <button :disabled="busy || !device.status.online || !device.status.capabilities?.includes('lock')" @click="run(device, 'lock')">立即锁屏</button>
             <button :disabled="busy || !device.status.online || !device.status.capabilities?.includes('wake')" @click="run(device, 'wake')">点亮屏幕</button>
           </template>
@@ -187,19 +193,22 @@ async function run(device, action) {
         <button :disabled="loading || page * pageSize >= total" @click="load(page + 1)">下一页</button>
       </footer>
     </template>
-    <dialog ref="modal" aria-labelledby="device-title" @close="close">
+    <dialog ref="modal" :class="{wide: panel === 'monitor'}" aria-labelledby="device-title" @close="close">
       <template v-if="selected">
         <header class="row">
-          <h3 id="device-title">{{ history ? '事件记录' : '守护策略' }} · {{ selected.name }} #{{ selected.id }}</h3>
+          <h3 id="device-title">{{ titles[panel] }} · {{ selected.name }} #{{ selected.id }}</h3>
           <button class="tools" @click="modal.close()">关闭</button>
         </header>
-        <DevicePolicy v-if="!history" :device="selected" @cancel="modal.close()" @saved="notice = '守护策略已保存'; modal.close()" />
-        <template v-else>
+        <DevicePolicy v-if="panel === 'policy'" :device="selected" @cancel="modal.close()" @saved="notice = '守护策略已保存'; modal.close()" />
+        <template v-else-if="panel === 'monitor' && selected.mine">
+          <DeviceMonitor v-if="visible" :device="selected" />
+        </template>
+        <template v-else-if="selected.mine">
           <p v-if="eventsLoading">正在加载记录…</p>
           <p v-else-if="eventError" role="alert">{{ eventError }}</p>
           <p v-else-if="!events.length">暂无事件记录</p>
           <div v-for="event in events" :key="event.id" class="row event">
-            <time class="muted">{{ localTime(event.created_at) }}</time>{{ eventText(event.kind) }}
+            <time class="muted">{{ localTime(event.created_at) }}</time>{{ lockDetails(event) || eventText(event.kind) }}
           </div>
           <footer v-if="eventTotal > pageSize && !eventError" class="row">
             <button :disabled="eventsLoading || eventPage <= 1" @click="loadEvents(eventPage - 1)">上一页</button>
@@ -226,6 +235,7 @@ article { padding: 16px 0; border-top: 1px solid var(--line); gap: 16px; }
 .danger, .devices :deep([role=alert]) { color: var(--danger); }
 .devices :deep(button:disabled) { opacity: 0.55; cursor: not-allowed; }
 dialog { width: min(600px, 94%); max-height: 90dvh; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); background: var(--panel); }
+dialog.wide { width: min(1080px, 94%); }
 dialog::backdrop { background: rgb(0 0 0 / 35%); }
 dialog header { margin-bottom: 16px; }
 .event { border-top: 1px solid var(--line); padding: 8px 0; gap: 16px; }

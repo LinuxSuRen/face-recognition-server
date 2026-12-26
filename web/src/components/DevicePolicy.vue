@@ -1,11 +1,13 @@
 <script setup>
 import {computed, onUnmounted, ref} from 'vue'
 import {devicesApi} from '../api'
+import TrustedUsers from './TrustedUsers.vue'
+import {triggers} from '../deviceGuard'
 
 const props = defineProps({device: {type: Object, required: true}})
 const emit = defineEmits(['saved', 'cancel'])
 const draft = ref({...props.device.policy})
-const trusted = ref((draft.value.trusted_user_ids || []).join(', '))
+const trusted = ref(null)
 const cameras = computed(() => props.device.status.cameras || [])
 const error = ref('')
 const saving = ref(false)
@@ -13,16 +15,8 @@ const controller = new AbortController()
 onUnmounted(() => controller.abort())
 
 async function save() {
-  const parts = trusted.value.trim() ? trusted.value.trim().split(/[\s,，]+/) : []
-  const ids = parts.map(Number)
-  if (parts.some(id => !/^[1-9]\d*$/.test(id)) || !ids.every(Number.isSafeInteger)) {
-    error.value = '请输入正整数用户 ID，用逗号分隔。'
-    return
-  }
-  if (ids.includes(props.device.owner_id) || new Set(ids).size !== ids.length || ids.length > 32) {
-    error.value = '请勿填写所有者或重复的用户 ID，最多可添加 32 人。'
-    return
-  }
+  if (!trusted.value || saving.value) return
+  const ids = trusted.value.map(user => user.id)
   saving.value = true
   error.value = ''
   try {
@@ -51,9 +45,7 @@ async function save() {
         </label>
         <label>触发条件
           <select v-model="draft.trigger">
-            <option value="no_known_face">没有授信的人</option>
-            <option value="unknown_face">出现未授信的人</option>
-            <option value="no_face">没有人脸</option>
+            <option v-for="(label, key) in triggers" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
       </div>
@@ -63,15 +55,15 @@ async function save() {
         <label>冷却时间 · 秒<input type="number" v-model.number="draft.cooldown_seconds" min="5" max="3600" required /></label>
         <label>每秒采样帧数<input type="number" v-model.number="draft.fps" min="1" max="5" required /></label>
       </div>
-      <label class="check"><input type="checkbox" v-model="draft.wake_on_trusted" /> 自动锁屏后，授信人返回时点亮屏幕</label>
+      <label class="check"><input type="checkbox" v-model="draft.wake_on_trusted" /> 自动锁屏后，信任的人返回时点亮屏幕</label>
       <span class="muted">需要设备允许点亮屏幕。点亮不会解锁。</span>
-      <h4>共享守护</h4>
-      <label>额外信任的用户 ID<input v-model="trusted" placeholder="用逗号分隔，留空仅信任所有者" /></label>
-      <p class="muted">默认信任所有者 {{ device.owner_name }}，可额外信任最多 32 个平台账号。请对方在设备页查看自己的用户 ID，并在「我的人脸」录入人脸。授信不会授予设备管理权限。</p>
+      <h4>信任的人</h4>
+      <p class="muted">默认信任设备所有者 {{ device.owner_name }}，还可选择最多 32 人。请对方在「我的人脸」录入人脸。信任不会授予设备管理权限。</p>
+      <TrustedUsers v-model="trusted" :device="device" />
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
         <button type="button" @click="emit('cancel')">取消</button>
-        <button type="submit" class="primary">保存策略</button>
+        <button type="submit" :disabled="!trusted" class="primary">保存策略</button>
       </footer>
     </fieldset>
   </form>

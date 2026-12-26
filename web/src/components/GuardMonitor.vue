@@ -1,9 +1,10 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import {formatScore} from '../errors'
+import {policyReasons, triggers} from '../deviceGuard'
 import ReidTrend from './ReidTrend.vue'
 
-const props = defineProps({status: {type: Object, required: true}, frame: String, unavailable: Boolean})
+const props = defineProps({status: {type: Object, required: true}, frame: String, unavailable: Boolean, fleet: Boolean})
 const now = ref(Date.now())
 let clock
 onMounted(() => { clock = setInterval(() => (now.value = Date.now()), 500) })
@@ -42,12 +43,17 @@ const countdown = computed(() => {
 const placeholder = computed(() => {
   if (props.unavailable) return '连接中断，正在重试…'
   if (props.status.running === undefined) return '正在读取守护状态…'
+  if (props.fleet) {
+    const states = {offline: '设备离线', idle: '设备待机，尚未开始守护', connecting: '正在连接摄像头…', error: '守护异常，请检查设备连接和摄像头授权'}
+    if (states[props.status.state]) return states[props.status.state]
+  }
   if (!props.status.running) return '守护运行后，这里将显示分析画面。'
   return props.status.analysis_id ? '对应画面暂不可用，等待下一帧…' : '等待摄像头分析…'
 })
 const timeline = computed(() => [...(props.status.timeline || [])].reverse())
 
 function faceName(face) {
+  if (props.fleet) return face.status === 'known' ? '已信任' : '未信任'
   if (face.status === 'known') return face.name || '受信人'
   if (face.status === 'eyes_closed') return `${face.name || '受信人'} · 闭眼`
   return face.status === 'unusable' ? '质量不足' : '未授信'
@@ -115,10 +121,12 @@ const boxes = computed(() => detections.value.filter(d => d.style))
       <aside v-if="status.running">
         <header>
           <h4>判定依据</h4>
-          <span class="muted">{{ status.session_mode ? '在场会话模式' : '传统判定' }}</span>
+          <span v-if="fleet" class="muted">触发条件：{{ triggers[status.trigger] || '未设置' }}</span>
+          <span v-else class="muted">{{ status.session_mode ? '在场会话模式' : '传统判定' }}</span>
         </header>
         <div class="reason" :class="{alert: status.triggering}">
-          <strong>{{ reasons[status.reid_reason] || '等待判定' }}</strong>
+          <strong v-if="fleet">{{ policyReasons[status.reason] || '等待判定' }}</strong>
+          <strong v-else>{{ reasons[status.reid_reason] || '等待判定' }}</strong>
           <p v-if="status.decision_reason">{{ status.decision_reason }}</p>
         </div>
         <dl v-if="status.session_mode" class="facts">
@@ -127,17 +135,19 @@ const boxes = computed(() => detections.value.filter(d => d.style))
           <div><dt>外貌样本</dt><dd>{{ status.gallery_size ?? 0 }} 份</dd></div>
           <div><dt>外貌相似度</dt><dd>{{ formatScore(status.reid_similarity) }}</dd></div>
         </dl>
-        <div class="counts">人体 {{ status.persons.length }} · 授信 {{ status.known_faces }} · 未授信 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}</div>
+        <div v-if="fleet" class="counts">已信任 {{ status.known_faces }} · 未信任 {{ status.unknown_faces }}</div>
+        <div v-else class="counts">人体 {{ status.persons.length }} · 授信 {{ status.known_faces }} · 未授信 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}</div>
         <ul class="detections">
           <li v-for="(item, i) in detections" :key="i" :class="item.tone">
             <strong>{{ item.name }}</strong><span class="muted">{{ item.detail }}</span><span>{{ item.label }}</span>
           </li>
         </ul>
-        <p v-if="!status.faces.length" class="muted">本帧未检测到人脸。</p>
+        <p v-if="!status.faces.length && (!fleet || status.analysis_id)" class="muted">本帧未检测到人脸。</p>
       </aside>
-      <p v-else class="muted">启用守护后可查看判定依据、外貌相似度和会话状态。</p>
+      <p v-else-if="!fleet" class="muted">启用守护后可查看判定依据、外貌相似度和会话状态。</p>
     </div>
-    <div v-if="status.running" class="viewer diagnostics">
+    <slot />
+    <div v-if="!fleet && status.running" class="viewer diagnostics">
       <ReidTrend v-if="status.session_mode || status.history?.some(sample => sample.score != null)" :history="status.history || []" :high="status.reid_threshold" :low="status.reid_low_threshold" />
       <div v-else>
         <h4>在场会话未启用</h4>
@@ -175,6 +185,7 @@ h4 { font-size: 15px; }
   display: grid; place-items: center; background: var(--text); color: var(--frame-line);
   border-radius: 8px; overflow: hidden; min-height: 180px;
 }
+.stage:only-child { grid-column: 1 / -1; }
 .stage p { padding: 16px; }
 .capture { position: relative; width: 100%; }
 .capture img { display: block; width: 100%; height: 100%; }

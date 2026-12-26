@@ -3,7 +3,7 @@ import {guardApi} from '../api'
 
 // A status is a full snapshot, not a patch. Never carry over omitted fields or
 // show boxes on the newest camera image if its analysis has already expired.
-export function useGuardSnapshot(onStatus) {
+export function useGuardSnapshot(onStatus, source = guardApi) {
   const status = shallowRef({faces: [], persons: [], trusted_employee_ids: []})
   const frame = ref('')
   const unavailable = ref(false)
@@ -28,14 +28,14 @@ export function useGuardSnapshot(onStatus) {
     const timeout = setTimeout(() => controller.abort(), 5000)
     let url = ''
     try {
-      const data = await guardApi.status(controller.signal)
+      const data = await source.status(controller.signal)
       if (active !== controller) return
       if (data.running && data.has_frame && data.analysis_id) {
         if (data.analysis_id === status.value.analysis_id && frame.value) {
           url = frame.value
         } else {
           try {
-            const blob = await guardApi.frame(data.analysis_id, controller.signal)
+            const blob = await source.frame(data.analysis_id, controller.signal)
             const image = new Image()
             url = URL.createObjectURL(blob)
             image.src = url
@@ -53,7 +53,7 @@ export function useGuardSnapshot(onStatus) {
       }
       unavailable.value = false
       publish(data, url)
-      onStatus(status.value)
+      onStatus?.(status.value)
     } catch {
       if (active === controller) {
         unavailable.value = true

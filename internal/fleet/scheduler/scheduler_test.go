@@ -80,7 +80,9 @@ func idle(t *testing.T, g *Guard) {
 	}
 }
 
-func unexpected(context.Context, string) error { return errors.New("unexpected command") }
+func unexpected(context.Context, string, store.DeviceDecision) error {
+	return errors.New("unexpected command")
+}
 
 func TestFairLatestUnderLoad(t *testing.T) {
 	calls := make(chan int, 16)
@@ -156,7 +158,7 @@ func TestPolicyReplacementCancelsInferenceAndPending(t *testing.T) {
 		processed <- img.Width
 		return nil, nil
 	})
-	old := s.Attach(ctx, d, func(context.Context, string) error { t.Error("obsolete command"); return nil })
+	old := s.Attach(ctx, d, func(context.Context, string, store.DeviceDecision) error { t.Error("obsolete command"); return nil })
 	old.observe(time.Now().Add(-time.Second), verdict{}, nil)
 	old.Offer(frame(t, 1))
 	receive(t, started)
@@ -180,7 +182,7 @@ func TestPolicyReplacementCancelsInferenceAndPending(t *testing.T) {
 func TestAutoLockWakeAndCommandIsolation(t *testing.T) {
 	s, d := setup(t, func(img *engine.Image) ([]engine.ExtractedFace, error) { return nil, nil })
 	actions := make(chan string, 10)
-	command := func(ctx context.Context, action string) error { actions <- action; return nil }
+	command := func(ctx context.Context, action string, _ store.DeviceDecision) error { actions <- action; return nil }
 	g := s.Attach(t.Context(), d, command)
 	d.ID++
 	other := s.Attach(t.Context(), d, command)
@@ -216,7 +218,7 @@ func TestAutoLockWakeAndCommandIsolation(t *testing.T) {
 func TestFailedLockDoesNotArmWake(t *testing.T) {
 	s, d := setup(t, nil)
 	actions := make(chan string, 3)
-	g := s.Attach(t.Context(), d, func(_ context.Context, action string) error {
+	g := s.Attach(t.Context(), d, func(_ context.Context, action string, _ store.DeviceDecision) error {
 		actions <- action
 		return errors.New("denied")
 	})
@@ -250,7 +252,7 @@ func TestPreLockFrameCannotWake(t *testing.T) {
 		return nil, nil
 	})
 	actions := make(chan string, 2)
-	g := s.Attach(ctx, d, func(_ context.Context, action string) error { actions <- action; return nil })
+	g := s.Attach(ctx, d, func(_ context.Context, action string, _ store.DeviceDecision) error { actions <- action; return nil })
 	g.observe(time.Now().Add(-time.Second), verdict{}, nil)
 	g.Offer(frame(t, 1))
 	receive(t, started)
@@ -270,7 +272,7 @@ func TestCloseDuringCommandDoesNotBlockOtherDevices(t *testing.T) {
 	processed := make(chan struct{}, 1)
 	s, d := setup(t, func(*engine.Image) ([]engine.ExtractedFace, error) { processed <- struct{}{}; return nil, nil })
 	started, canceled := make(chan struct{}), make(chan struct{})
-	g := s.Attach(t.Context(), d, func(ctx context.Context, action string) error {
+	g := s.Attach(t.Context(), d, func(ctx context.Context, action string, _ store.DeviceDecision) error {
 		close(started)
 		<-ctx.Done()
 		if ctx.Err() == context.Canceled {
@@ -292,7 +294,7 @@ func TestCloseDuringCommandDoesNotBlockOtherDevices(t *testing.T) {
 
 func TestFrameGapAndErrorsBreakStreak(t *testing.T) {
 	s, d := setup(t, nil)
-	g := s.Attach(t.Context(), d, func(context.Context, string) error { t.Error("stale lock"); return nil })
+	g := s.Attach(t.Context(), d, func(context.Context, string, store.DeviceDecision) error { t.Error("stale lock"); return nil })
 	now := time.Now()
 	g.observe(now.Add(-time.Second), verdict{}, nil)
 	g.observe(now, verdict{}, engine.ErrEngineUnavailable)
@@ -409,5 +411,54 @@ func TestTriggerModes(t *testing.T) {
 		if tc.v.triggered("unknown_face") != tc.unknown || tc.v.triggered("no_known_face") != tc.absent || tc.v.triggered("no_face") != tc.empty {
 			t.Errorf("wrong trigger for %+v", tc.v)
 		}
+	}
+}
+
+func TestPreviewBoundToAnalysisAndGeneration(t *testing.T) {
+	s, d := setup(t, func(*engine.Image) ([]engine.ExtractedFace, error) {
+		return []engine.ExtractedFace{{Face: engine.Face{BBoxXYXY: [4]float32{0, 0, 1, 1}}}}, nil
+	})
+	decisions := make(chan store.DeviceDecision, 1)
+	g := s.Attach(t.Context(), d, func(_ context.Context, _ string, v store.DeviceDecision) error { decisions <- v; return nil })
+	first := frame(t, 2)
+	v, err := g.analyze(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.observe(time.Now().Add(-time.Second), v, nil)
+	if g.Analysis().HasFrame {
+		t.Fatal("retained JPEG without viewer")
+	}
+	g.observe(time.Now(), v, nil)
+	a := g.Analysis()
+	if a.Width != 2 || a.Height != 1 || a.Unknown != 1 || a.Known != 0 || a.Faces[0].Similarity != nil || a.Faces[0].Box[2] != 1 || a.Deadline == "" || !a.Triggering || a.Reason != "untrusted" || a.ID == "" {
+		t.Fatalf("invalid preview %+v", a)
+	}
+	decision := receive(t, decisions)
+	if decision.Trigger != "no_known_face" || decision.Reason != "untrusted" || decision.ElapsedMS < 1000 || decision.LockAfterSeconds != 1 {
+		t.Fatal(decision)
+	}
+	idle(t, g)
+	v, err = g.analyze(frame(t, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.observe(time.Now(), v, nil)
+	if !bytes.Equal(first, g.Frame(a.ID)) {
+		t.Fatal("new analysis replaced the requested frame")
+	}
+	next := g.Analysis()
+	if next.ID == a.ID || next.Width != 3 || next.Cooldown == "" || g.Frame("wrong") != nil {
+		t.Fatal(next)
+	}
+	d.ID++
+	other := s.Attach(t.Context(), d, unexpected)
+	if other.Frame(next.ID) != nil {
+		t.Fatal("cross-device frame")
+	}
+	d.ID--
+	replacement := s.Attach(t.Context(), d, unexpected)
+	if g.Frame(next.ID) != nil || replacement.Frame(next.ID) != nil || g.Analysis().HasFrame {
+		t.Fatal("obsolete frame survived replacement")
 	}
 }

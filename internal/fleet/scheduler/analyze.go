@@ -14,6 +14,9 @@ import (
 
 type verdict struct {
 	trusted, stranger bool
+	width, height     int
+	faces             []Detection
+	jpeg              []byte
 }
 
 func (v verdict) triggered(trigger string) bool {
@@ -54,8 +57,9 @@ func (g *Guard) analyze(data []byte) (verdict, error) {
 	if err != nil || !owner.Enabled {
 		return verdict{}, errors.New("inactive fleet owner")
 	}
+	v := verdict{width: cfg.Width, height: cfg.Height, jpeg: data, faces: make([]Detection, 0, len(faces))}
 	if len(faces) == 0 {
-		return verdict{}, nil
+		return v, nil
 	}
 	// Login samples exclude disabled accounts, unbound employees, automatic
 	// enrollment and personal samples made dormant by an employee binding.
@@ -63,15 +67,18 @@ func (g *Guard) analyze(data []byte) (verdict, error) {
 	if err != nil {
 		return verdict{}, err
 	}
-	var v verdict
 	for _, face := range faces {
-		id := identify(face.Embedding, samples, version, s.threshold)
+		det := Detection{Box: face.Face.BBoxXYXY, Status: "unknown"}
+		id, score := identify(face.Embedding, samples, version, s.threshold)
 		if id > 0 && (id == owner.ID || slices.Contains(g.device.Policy.TrustedUserIDs, id)) {
 			v.trusted = true
+			det.Status = "known"
+			det.Similarity = &score
 		} else {
 			// Unusable faces are never evidence that the owner is alone.
 			v.stranger = true
 		}
+		v.faces = append(v.faces, det)
 	}
 	return v, nil
 }
@@ -79,7 +86,7 @@ func (g *Guard) analyze(data []byte) (verdict, error) {
 // Rank all enabled account samples before applying the device allowlist. A
 // better match to an outsider, or a tie across accounts, must not grant trust.
 // Use the unrounded known threshold (recognizer.Match uses the unknown gate).
-func identify(query []float32, samples []store.UserFace, version string, threshold float64) int64 {
+func identify(query []float32, samples []store.UserFace, version string, threshold float64) (int64, float64) {
 	var id int64
 	best := math.Inf(-1)
 	for _, f := range samples {
@@ -107,5 +114,5 @@ func identify(query []float32, samples []store.UserFace, version string, thresho
 			id = 0
 		}
 	}
-	return id
+	return id, best
 }

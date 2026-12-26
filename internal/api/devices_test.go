@@ -14,6 +14,7 @@ import (
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
 	"github.com/LinuxSuRen/face-recognition-server/internal/fleet"
+	"github.com/LinuxSuRen/face-recognition-server/internal/fleet/scheduler"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -30,6 +31,15 @@ func (h *fakeDeviceHub) Issue(_ context.Context, owner int64) (string, error) {
 }
 func (*fakeDeviceHub) Status(int64) fleet.Status {
 	return fleet.Status{Online: true, State: "idle", Cameras: []string{"cam"}}
+}
+func (*fakeDeviceHub) Analysis(int64) scheduler.Analysis {
+	return scheduler.Analysis{State: "guarding", ID: "current"}
+}
+func (*fakeDeviceHub) Frame(_ int64, key string) []byte {
+	if key == "current" {
+		return []byte("private-image")
+	}
+	return nil
 }
 func (h *fakeDeviceHub) Apply(id int64) { h.applied = append(h.applied, id) }
 func (h *fakeDeviceHub) Control(_ context.Context, id int64, action string) error {
@@ -139,9 +149,12 @@ func TestDeviceAccess(t *testing.T) {
 	for _, u := range []*store.User{f.other, f.admin} {
 		f.actor = u
 		f.do(t, "GET", f.path+"/events", "", 404)
+		f.do(t, "GET", f.path+"/analysis", "", 404)
+		f.do(t, "GET", f.path+"/frame?analysis_id=current", "", 404)
 		f.do(t, "POST", f.path+"/lock", "", 404)
 		f.do(t, "POST", f.path+"/wake", "", 404)
 		if u == f.other {
+			f.do(t, "GET", f.path+"/candidates", "", 404)
 			f.do(t, "PUT", f.path+"/policy", validDevicePolicy, 404)
 			f.do(t, "DELETE", f.path, "", 404)
 		}
@@ -166,6 +179,30 @@ func TestDeviceAccess(t *testing.T) {
 	if strings.Join(f.commands, ",") != id+":lock,"+id+":wake" || fmt.Sprint(f.applied) != fmt.Sprintf("[%s %s %s]", id, id, id) {
 		t.Fatalf("hub: %+v", f.fakeDeviceHub)
 	}
+}
+
+func TestDeviceOwnerAnalysis(t *testing.T) {
+	f := newDeviceFixture(t)
+	for _, actor := range []*store.User{f.admin, f.owner} {
+		f.actor = actor
+		w := f.do(t, "GET", f.path+"/candidates?q=other&page_size=1", "", 200)
+		if !strings.Contains(w.Body.String(), `"username":"other"`) || strings.Contains(w.Body.String(), `"role"`) {
+			t.Fatal(w.Body)
+		}
+	}
+	w := f.do(t, "GET", f.path+"/analysis", "", 200)
+	if !strings.Contains(w.Body.String(), `"analysis_id":"current"`) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Body)
+	}
+	w = f.do(t, "GET", f.path+"/frame?analysis_id=current", "", 200)
+	if w.Body.String() != "private-image" || w.Header().Get("Content-Type") != "image/jpeg" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Header())
+	}
+	f.do(t, "GET", f.path+"/frame", "", 404)
+	f.do(t, "GET", f.path+"/frame?analysis_id=expired", "", 404)
+	f.do(t, "DELETE", f.path, "", 200)
+	f.do(t, "GET", f.path+"/frame?analysis_id=current", "", 404)
+	f.do(t, "GET", f.path+"/analysis", "", 404)
 }
 
 func TestDeviceMutationGuards(t *testing.T) {
