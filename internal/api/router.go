@@ -39,8 +39,9 @@ type Deps struct {
 	// Guard drives the optional local screen guard; a disabled manager is
 	// created when nil so the API surface stays uniform.
 	Guard *guard.Manager
-	// Fleet is optional and never falls back to the local guard.
-	Fleet *fleet.Hub
+	// Fleet is the optional device listener manager; it starts stopped and is
+	// enabled from the admin UI. Never falls back to the local guard.
+	Fleet *fleet.Manager
 	// Camera is the read side of the guarded camera, shared with face login.
 	// It defaults to Guard, whose manager implements the provider.
 	Camera guard.CameraProvider
@@ -104,9 +105,10 @@ func NewRouter(deps Deps) http.Handler {
 	registerFacesRoutes(mux, faces)
 	registerRTSPRoutes(mux, deps.RTSP, faces)
 	registerGuardRoutes(mux, deps)
+	registerFleetRoutes(mux, deps)
 	devices := deviceAPI{db: deps.Store, logger: deps.Logger}
-	if deps.AuthEnabled && deps.Fleet != nil {
-		devices.hub = deps.Fleet
+	if deps.AuthEnabled {
+		devices.fleet = deps.Fleet
 	}
 	devices.register(mux)
 	registerAuthRoutes(mux, deps)
@@ -166,6 +168,7 @@ func isAdminOnlyPath(path string) bool {
 		strings.HasPrefix(path, "/api/v1/tokens") ||
 		strings.HasPrefix(path, "/api/v1/settings") ||
 		strings.HasPrefix(path, "/api/v1/guard") ||
+		strings.HasPrefix(path, "/api/v1/fleet") ||
 		strings.HasPrefix(path, "/api/v1/camera/") ||
 		strings.HasPrefix(path, "/api/v1/https/") ||
 		strings.HasPrefix(path, "/api/v1/login-events")

@@ -43,7 +43,7 @@ func TestDevicesDisabled(t *testing.T) {
 		t.Fatalf("unauthenticated list: %d", got.Code)
 	}
 	h.login(t, "admin", "admin-pw")
-	for _, handler := range []http.Handler{h.handler, NewRouter(Deps{Fleet: new(fleet.Hub)})} {
+	for _, handler := range []http.Handler{h.handler, NewRouter(Deps{Fleet: new(fleet.Manager)})} {
 		h.handler = handler
 		got := h.do(t, "GET", "/api/v1/devices", nil)
 		if got.Code != 200 || strings.TrimSpace(got.Body.String()) != `{"data":[],"page":1,"total":0,"page_size":20,"enabled":false}` {

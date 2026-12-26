@@ -153,19 +153,29 @@ func main() {
 		}
 	}
 
-	var devices *fleet.Hub
-	if addr := os.Getenv("FACE_RECOGNITION_FLEET_ADDR"); addr != "" {
+	// The fleet listener is togglable from the UI. The database stores the
+	// effective configuration; the environment variables bootstrap the first
+	// run and stay in effect until an admin saves a configuration in the UI.
+	fleetCfg := fleet.LoadSettings(ctx, faceStore)
+	if fleetCfg.Addr == "" {
+		if addr := os.Getenv("FACE_RECOGNITION_FLEET_ADDR"); addr != "" {
+			fleetCfg.Addr = addr
+			fleetCfg.Hosts = os.Getenv("FACE_RECOGNITION_FLEET_HOSTS")
+			fleetCfg.Enabled = true
+		}
+	}
+	fleetMgr := fleet.NewManager(ctx, cfg.DBPath+".fleet", faceStore, engineHolder, cfg.KnownThreshold)
+	if fleetCfg.Enabled {
 		if !authEnabled {
 			logger.Error("[fleet] session authentication required")
 			os.Exit(1)
 		}
-		devices, err = fleet.Start(ctx, addr, os.Getenv("FACE_RECOGNITION_FLEET_HOSTS"), cfg.DBPath+".fleet", faceStore, engineHolder, cfg.KnownThreshold)
-		if err != nil {
+		if err := fleetMgr.Configure(fleetCfg); err != nil {
 			logger.Error("[fleet] start failed", "error", err)
 			os.Exit(1)
 		}
-		defer devices.Close()
 	}
+	defer fleetMgr.Close()
 	secure := secureweb.New(cfg.DBPath+".https", logger)
 	server := &http.Server{
 		Addr: cfg.Addr,
@@ -179,7 +189,7 @@ func main() {
 			Models:      downloader,
 			RTSP:        rtspManager,
 			Guard:       guardManager,
-			Fleet:       devices,
+			Fleet:       fleetMgr,
 			AuthEnabled: authEnabled,
 			OIDC:        config.LoadOIDC(),
 		}),
