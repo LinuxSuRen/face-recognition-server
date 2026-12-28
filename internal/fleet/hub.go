@@ -97,12 +97,13 @@ func (h *Hub) Control(ctx context.Context, id int64, action string) error {
 		h.audit(id, action+"_failed")
 		return errUnavailable
 	}
-	return s.control(ctx, action, false)
+	return s.control(ctx, action, false, store.DeviceDecision{})
 }
-func (h *Hub) audit(id int64, kind string) {
+func (h *Hub) audit(id int64, kind string) { h.auditDecision(id, kind, store.DeviceDecision{}) }
+func (h *Hub) auditDecision(id int64, kind string, decision store.DeviceDecision) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := h.db.AddDeviceEvent(ctx, id, kind); err != nil {
+	if err := h.db.AddDeviceDecision(ctx, id, kind, decision); err != nil {
 		slog.Warn("[fleet] audit unavailable", "device", id, "kind", kind, "error", err)
 	}
 }
@@ -144,4 +145,29 @@ func (h *Hub) Connect(stream grpc.BidiStreamingServer[pb.Report, pb.Command]) er
 }
 func missingIdentity() error {
 	return status.Error(codes.Unauthenticated, "active device certificate required")
+}
+
+func (h *Hub) Analysis(id int64) scheduler.Analysis {
+	s := h.lookup(id)
+	if s == nil {
+		return scheduler.Analysis{State: "offline"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guard == nil {
+		return scheduler.Analysis{State: s.status.State}
+	}
+	return s.guard.Analysis()
+}
+func (h *Hub) Frame(id int64, analysisID string) []byte {
+	s := h.lookup(id)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guard == nil {
+		return nil
+	}
+	return s.guard.Frame(analysisID)
 }

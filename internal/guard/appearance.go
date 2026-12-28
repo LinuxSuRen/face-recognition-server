@@ -9,8 +9,16 @@ import (
 // associatedPerson requires a one-to-one association in both directions.
 // In particular don't guess at a torso crop when two people overlap.
 func associatedPerson(faces []FaceInfo, faceIndex int, persons []engine.PersonBox) int {
-	contains := func(box engine.PersonBox, face FaceInfo) bool {
-		x, y := (face.BBox[0]+face.BBox[2])/2, (face.BBox[1]+face.BBox[3])/2
+	boxes := make([][4]float32, len(faces))
+	for i := range faces {
+		boxes[i] = faces[i].BBox
+	}
+	return associatedPersonBoxes(boxes, faceIndex, persons)
+}
+
+func associatedPersonBoxes(faces [][4]float32, faceIndex int, persons []engine.PersonBox) int {
+	contains := func(box engine.PersonBox, face [4]float32) bool {
+		x, y := (face[0]+face[2])/2, (face[1]+face[3])/2
 		b := box.BBoxXYXY
 		return b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]
 	}

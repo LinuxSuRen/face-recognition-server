@@ -88,7 +88,7 @@ func (s *session) write(stream grpc.BidiStreamingServer[pb.Report, pb.Command]) 
 		}
 	}
 }
-func (s *session) control(parent context.Context, action string, auto bool) (err error) {
+func (s *session) control(parent context.Context, action string, auto bool, decision store.DeviceDecision) (err error) {
 	defer func() {
 		kind := action
 		if auto {
@@ -97,7 +97,7 @@ func (s *session) control(parent context.Context, action string, auto bool) (err
 		if err != nil {
 			kind += "_failed"
 		}
-		s.hub.audit(s.id, kind)
+		s.hub.auditDecision(s.id, kind, decision)
 	}()
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
@@ -155,7 +155,9 @@ func (s *session) configure() error {
 	if d.Policy.Enabled {
 		s.status.State = "error"
 		if supports(s.status, d.Policy) {
-			s.guard = s.hub.scheduler.Attach(s.ctx, d, func(ctx context.Context, a string) error { return s.control(ctx, a, true) })
+			s.guard = s.hub.scheduler.Attach(s.ctx, d, func(ctx context.Context, a string, decision store.DeviceDecision) error {
+				return s.control(ctx, a, true, decision)
+			})
 			if s.guard != nil {
 				cmd.CameraId = d.Policy.CameraID
 				cmd.Fps = int32(d.Policy.FPS)

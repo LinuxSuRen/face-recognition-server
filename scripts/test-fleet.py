@@ -140,12 +140,24 @@ def run(root, stack):
     until(lambda:(root/'office'/'locked').exists(),'same face trusted on Alice devices only, Bob locks')
     assert all(not (root/n/'locked').exists() for n in ['laptop','workstation'])
     until(lambda:any(e['kind']=='auto_lock' for e in bob.call(paths['office']+'/events')['data']), 'automatic lock acknowledged and audited')
+    event = next(e for e in bob.call(paths['office']+'/events')['data'] if e['kind']=='auto_lock')
+    assert event['reason']=='untrusted' and event['trigger']==policy['trigger']
+    assert event['elapsed_ms']>=1000 and event['lock_after_seconds']==1
+    until(lambda:bob.call(paths['office']+'/analysis')['has_frame'], 'on-demand device analysis')
+    analysis = bob.call(paths['office']+'/analysis')
+    assert analysis['unknown_faces']==1 and analysis['reason']=='untrusted'
+    frame_path = paths['office']+'/frame?analysis_id='+analysis['analysis_id']
+    for actor in (alice,admin):
+        actor.call(paths['office']+'/analysis',expect=404)
+        actor.call(frame_path,expect=404)
+    print('PASS owner-only preview including denial for admin with exact frame ID', flush=True)
     bob.call(paths['office']+'/policy','PUT',dict(policy,trusted_user_ids=[alice_id]))
+    bob.call(frame_path,expect=404)
     until(guarding, 'Bob explicitly trusts Alice')
     alice.call(paths['workstation']+'/wake','POST')
     assert (root/'workstation'/'awake').exists() and not (root/'laptop'/'awake').exists()
     if os.environ.get('FRS_BROWSER_TEST')=='1':
-        subprocess.run(['node',Path(__file__).with_suffix('.cjs'),base],input=json.dumps([next(iter(s.jar)).value for s in (alice,admin)]),text=True,check=True,timeout=90)
+        subprocess.run(['node',Path(__file__).with_suffix('.cjs'),base],input=json.dumps([next(iter(s.jar)).value for s in (alice,admin,bob)]),text=True,check=True,timeout=90)
         assert (root/'laptop'/'awake').exists()
     stops['workstation']()
     until(lambda:not alice.rows()['workstation']['status']['online'] and alice.rows()['laptop']['status']['online'],'one disconnected device cannot stop its sibling')
@@ -172,6 +184,8 @@ def run(root, stack):
     replacement.write_bytes(image)
     replacement.replace(sample)
     until(lambda:(root/'office'/'awake').exists(),'automatic wake when explicitly trusted user returns')
+    last = next(e for e in bob.call(paths['office']+'/events')['data'] if e['kind']=='auto_lock')
+    assert last['reason']=='no_face' and last['elapsed_ms']>=1000
     assert all(not (root/n/'locked').exists() for n in ['laptop','workstation'])
     bob.call(paths['office'],'DELETE')
     assert not bob.rows()

@@ -36,7 +36,7 @@ func newTrustedRegion(img *engine.Image, box engine.PersonBox, emb []float32) *t
 	return &trustedRegion{box: box, width: img.Width, height: img.Height, reference: append([]float32(nil), emb...), previous: sampleRegion(img, b)}
 }
 
-func (r *trustedRegion) check(provider engine.PersonReidProvider, img *engine.Image, v *Verdict, now time.Time, settings Settings, samples gallery) {
+func (r *trustedRegion) check(provider engine.PersonReidProvider, img *engine.Image, v *ReidResult, now time.Time, cfg ReidConfig, samples gallery) {
 	if img.Width != r.width || img.Height != r.height {
 		return
 	}
@@ -44,7 +44,7 @@ func (r *trustedRegion) check(provider engine.PersonReidProvider, img *engine.Im
 	v.RegionBox = &b
 	// Background crops have no detector confidence. Require a stronger match
 	// than ordinary detections, against both the last body and a face sample.
-	v.RegionThreshold = math.Max(0.80, settings.ReidThreshold)
+	v.RegionThreshold = math.Max(0.80, cfg.ReidThreshold)
 	emb, err := provider.EmbedPerson(img, r.box)
 	if err != nil || len(emb) != len(r.reference) || !validAppearance(emb) {
 		v.ReidReason = "inference_error"
@@ -63,7 +63,7 @@ func (r *trustedRegion) check(provider engine.PersonReidProvider, img *engine.Im
 	r.previous = current
 	// A stationary crop, even a high-scoring one, cannot keep the desktop
 	// unlocked indefinitely. Motion alone is never sufficient either.
-	if r.lastMotion.IsZero() || now.Sub(r.lastMotion) >= min(3*time.Second, settings.lockAfter()) {
+	if r.lastMotion.IsZero() || now.Sub(r.lastMotion) >= min(3*time.Second, cfg.LockAfter) {
 		v.ReidReason = "region_static"
 		return
 	}

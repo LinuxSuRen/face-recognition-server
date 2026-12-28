@@ -12,12 +12,15 @@ import (
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
 	"github.com/LinuxSuRen/face-recognition-server/internal/fleet"
+	"github.com/LinuxSuRen/face-recognition-server/internal/fleet/scheduler"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
 type deviceHub interface {
 	Issue(context.Context, int64) (string, error)
 	Status(int64) fleet.Status
+	Analysis(int64) scheduler.Analysis
+	Frame(int64, string) []byte
 	Apply(int64)
 	Control(context.Context, int64, string) error
 }
@@ -61,6 +64,9 @@ func (api deviceAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/devices", api.handle("list"))
 	mux.HandleFunc("POST /api/v1/devices/tokens", api.handle("issue"))
 	mux.HandleFunc("GET /api/v1/devices/{id}/events", api.handle("events"))
+	mux.HandleFunc("GET /api/v1/devices/{id}/candidates", api.handle("candidates"))
+	mux.HandleFunc("GET /api/v1/devices/{id}/analysis", api.handle("analysis"))
+	mux.HandleFunc("GET /api/v1/devices/{id}/frame", api.handle("frame"))
 	mux.HandleFunc("PUT /api/v1/devices/{id}/policy", api.handle("policy"))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", api.handle("revoke"))
 	mux.HandleFunc("POST /api/v1/devices/{id}/lock", api.handle("lock"))
@@ -76,7 +82,8 @@ func (api deviceAPI) handle(op string) http.HandlerFunc {
 			deviceError(w, 401, "DEVICE-1001", "请使用有效账号登录后再试")
 			return
 		}
-		if user == nil || api.liveHub() == nil {
+		hub := api.liveHub()
+		if user == nil || hub == nil {
 			if op == "list" {
 				writeJSON(w, 200, deviceList{PageResponse: PageResponse{Data: []deviceRow{}, Page: 1, PageSize: devicePageSize}})
 			} else {
@@ -88,13 +95,13 @@ func (api deviceAPI) handle(op string) http.HandlerFunc {
 			deviceError(w, 403, "DEVICE-1003", "请在当前系统中操作")
 			return
 		}
-		if op != "list" && op != "events" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if r.URL.RawQuery != "" || (op != "policy" && !emptyDeviceRequest(w, r)) {
 				deviceError(w, 400, "DEVICE-1004", "请求不正确，请刷新后重试")
 				return
 			}
 		}
-		if err := api.run(w, r, user, op); err != nil {
+		if err := api.run(w, r, user, op, hub); err != nil {
 			api.failure(w, op, err)
 		}
 	}
@@ -109,9 +116,8 @@ func emptyDeviceRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == io.EOF || (err == nil && empty != nil && dec.Decode(new(any)) == io.EOF)
 }
 
-func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.User, op string) error {
+func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.User, op string, hub deviceHub) error {
 	ctx := r.Context()
-	hub := api.liveHub()
 	switch op {
 	case "list":
 		owner := user.ID
@@ -157,15 +163,60 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 	}
 	// Do not reveal whether an inaccessible device exists. Admin management
 	// rights never include viewing another user's events or manual control.
-	adminChange := user.Role == auth.AdminRole && (op == "policy" || op == "revoke")
-	if (d.OwnerID != user.ID && !adminChange) || (d.Revoked && op != "events") {
+	adminManagement := user.Role == auth.AdminRole && (op == "policy" || op == "revoke" || op == "candidates")
+	if (d.OwnerID != user.ID && !adminManagement) || (d.Revoked && op != "events") {
 		return store.ErrDeviceNotFound
 	}
 	switch op {
+	case "candidates":
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		if len(q) > 256 {
+			deviceError(w, 400, "DEVICE-1010", "请缩短搜索内容")
+			return nil
+		}
+		page := parsePageQueryDefault(r, devicePageSize)
+		items, selected, total, err := api.db.DeviceCandidates(ctx, d, q, page.Page, page.PageSize)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, struct {
+			PageResponse
+			Selected []store.DeviceCandidate `json:"selected"`
+		}{PageResponse{Data: items, Total: total, Page: page.Page, PageSize: page.PageSize}, selected})
+		return nil
+	case "analysis":
+		writeJSON(w, 200, hub.Analysis(id))
+		return nil
+	case "frame":
+		key := r.URL.Query().Get("analysis_id")
+		if key == "" || len(key) > 64 {
+			return store.ErrDeviceNotFound
+		}
+		frame := hub.Frame(id, key)
+		if len(frame) == 0 {
+			deviceError(w, 404, "DEVICE-1011", "画面已过期，请等待下一帧")
+			return nil
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(frame)
+		return nil
 	case "events":
 		events, err := api.db.DeviceEvents(ctx, id)
 		if err != nil {
 			return err
+		}
+		// Filter before pagination: reconnects must not push the latest
+		// lock explanation off the monitor's first page.
+		if r.URL.Query().Get("filter") == "auto_lock" {
+			locks := events[:0]
+			for _, event := range events {
+				if event.Kind == "auto_lock" || event.Kind == "auto_lock_failed" {
+					locks = append(locks, event)
+				}
+			}
+			events = locks
 		}
 		page, items := devicePage(r, events)
 		page.Data = items

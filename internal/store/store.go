@@ -136,7 +136,12 @@ func ensureParentDir(path string) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate() error {
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
 CREATE TABLE IF NOT EXISTS employees (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     employee_no TEXT NOT NULL UNIQUE,
@@ -277,39 +282,31 @@ CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
 	}
 	// CREATE TABLE IF NOT EXISTS never touches existing databases, so columns
 	// added after the first release need an explicit upgrade step.
-	if err := s.ensureColumn("employees", "auto_enrolled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
+	for _, c := range []struct{ table, column, definition string }{
+		{"employees", "auto_enrolled", "INTEGER NOT NULL DEFAULT 0"},
+		{"device_events", "trigger", "TEXT NOT NULL DEFAULT ''"},
+		{"device_events", "reason", "TEXT NOT NULL DEFAULT ''"},
+		{"device_events", "elapsed_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"device_events", "lock_after_seconds", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := ensureColumn(tx, c.table, c.column, c.definition); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ensureColumn adds a column to an existing table when it is missing.
-func (s *Store) ensureColumn(table, column, definition string) error {
-	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+func ensureColumn(tx *sql.Tx, table, column, definition string) error {
+	var exists bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)`, table, column).Scan(&exists)
 	if err != nil {
 		return fmt.Errorf("inspecting table %s: %w", table, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid          int
-			name         string
-			columnType   string
-			notNull      int
-			defaultValue sql.NullString
-			primaryKey   int
-		)
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return fmt.Errorf("inspecting table %s: %w", table, err)
-		}
-		if name == column {
-			return nil
-		}
+	if exists {
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("inspecting table %s: %w", table, err)
-	}
-	if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition); err != nil {
+	if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition); err != nil {
 		return fmt.Errorf("adding column %s.%s: %w", table, column, err)
 	}
 	return nil

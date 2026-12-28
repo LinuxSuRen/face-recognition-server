@@ -49,6 +49,14 @@ export const devicesApi = {
   list: (params, signal) => deviceRequest(queryString(params), signal),
   issue: signal => deviceRequest('/tokens', signal, 'POST'),
   events: (id, params, signal) => deviceRequest(`/${encodeURIComponent(id)}/events${queryString(params)}`, signal),
+  candidates: (id, params, signal) => deviceRequest(`/${encodeURIComponent(id)}/candidates${queryString(params)}`, signal),
+  analysis: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}/analysis`, signal),
+  async frame(id, analysisID, signal) {
+    const path = `/api/v1/devices/${encodeURIComponent(id)}/frame${queryString({analysis_id: analysisID})}`
+    const response = await fetch(path, {signal, cache: 'no-store'})
+    if (!response.ok) throw new Error('未取得对应画面')
+    return response.blob()
+  },
   savePolicy: (id, policy, signal) => deviceRequest(`/${encodeURIComponent(id)}/policy`, signal, 'PUT', policy),
   lock: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}/lock`, signal, 'POST'),
   wake: (id, signal) => deviceRequest(`/${encodeURIComponent(id)}/wake`, signal, 'POST'),
