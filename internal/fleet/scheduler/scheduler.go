@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -25,6 +26,8 @@ type Scheduler struct {
 	db        *store.Store
 	model     engine.Engine
 	threshold float64
+	person    engine.PersonDetectorProvider
+	reid      engine.PersonReidProvider
 	notify    chan struct{}
 	wg        sync.WaitGroup
 
@@ -51,11 +54,18 @@ type Guard struct {
 	last, since, cooldown time.Time
 	autoLocked            bool
 	preview               preview
+	session               guard.ReidSession
 }
 
 func New(ctx context.Context, db *store.Store, model engine.Engine, threshold float64) *Scheduler {
 	s := &Scheduler{ctx: ctx, db: db, model: model, threshold: threshold,
 		active: make(map[int64]*Guard), notify: make(chan struct{}, 1)}
+	if provider, ok := model.(engine.PersonDetectorProvider); ok {
+		s.person = provider
+	}
+	if provider, ok := model.(engine.PersonReidProvider); ok {
+		s.reid = provider
+	}
 	s.wg.Add(1)
 	go s.run()
 	return s
@@ -174,7 +184,7 @@ func (s *Scheduler) run() {
 		s.mu.Unlock()
 
 		if g.live() && time.Since(at) <= maxGap {
-			v, err := g.analyze(data)
+			v, err := g.analyze(data, at)
 			g.observe(at, v, err)
 		} else {
 			g.observe(at, verdict{}, context.DeadlineExceeded)
@@ -189,10 +199,12 @@ func (g *Guard) observe(at time.Time, v verdict, err error) {
 		return
 	}
 	if err != nil || time.Since(at) > maxGap {
+		g.session.Reset()
 		g.state, g.since, g.autoLocked = "error", time.Time{}, false
 		return
 	}
 	if at.Sub(g.last) > maxGap {
+		g.session.Reset()
 		g.since, g.autoLocked = time.Time{}, false
 	}
 	g.state, g.last = "guarding", at
@@ -219,7 +231,11 @@ func (g *Guard) observe(at time.Time, v verdict, err error) {
 		g.s.wg.Add(1)
 		var decision store.DeviceDecision
 		if action == "lock" {
-			decision = store.DeviceDecision{Trigger: p.Trigger, Reason: v.reason(), ElapsedMS: at.Sub(g.since).Milliseconds(), LockAfterSeconds: p.LockAfterSeconds}
+			reidReason := ""
+			if v.SessionMode {
+				reidReason = v.ReidReason
+			}
+			decision = store.DeviceDecision{Trigger: p.Trigger, Reason: v.reason(), ElapsedMS: at.Sub(g.since).Milliseconds(), LockAfterSeconds: p.LockAfterSeconds, ReidReason: reidReason}
 		}
 		go g.issue(action, at, decision)
 	}

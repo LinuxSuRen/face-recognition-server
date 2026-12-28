@@ -25,6 +25,33 @@ type DevicePolicy struct {
 	FPS              int     `json:"fps"`
 	WakeOnTrusted    bool    `json:"wake_on_trusted"`
 	TrustedUserIDs   []int64 `json:"trusted_user_ids"`
+	// The three fields below default to an enabled in-frame session
+	// (person detection, ReID and similarity 0.5) when a stored policy
+	// predates them. Pointers keep an explicit false distinguishable.
+	PersonDetection *bool    `json:"person_detection,omitempty"`
+	PersonReid      *bool    `json:"person_reid,omitempty"`
+	ReidThreshold   *float64 `json:"reid_threshold,omitempty"`
+}
+
+// PersonDetectionEnabled reports whether whole-body detection is on. Older
+// policies without the field default to on.
+func (p DevicePolicy) PersonDetectionEnabled() bool {
+	return p.PersonDetection == nil || *p.PersonDetection
+}
+
+// PersonReidEnabled reports whether appearance consistency is on. Older
+// policies without the field default to on.
+func (p DevicePolicy) PersonReidEnabled() bool {
+	return p.PersonReid == nil || *p.PersonReid
+}
+
+// EffectiveReidThreshold returns the configured appearance threshold, or the
+// guard's default before the policy included it.
+func (p DevicePolicy) EffectiveReidThreshold() float64 {
+	if p.ReidThreshold == nil || *p.ReidThreshold <= 0 || *p.ReidThreshold > 1 {
+		return 0.5
+	}
+	return *p.ReidThreshold
 }
 
 type Device struct {
@@ -51,6 +78,9 @@ type DeviceDecision struct {
 	Reason           string `json:"reason,omitempty"`
 	ElapsedMS        int64  `json:"elapsed_ms,omitempty"`
 	LockAfterSeconds int    `json:"lock_after_seconds,omitempty"`
+	// ReidReason explains why the trusted-person session did or did not
+	// maintain trust when the lock was requested.
+	ReidReason string `json:"reid_reason,omitempty"`
 }
 
 type DeviceEvent struct {
@@ -244,7 +274,8 @@ func (s *Store) SaveDevicePolicy(ctx context.Context, id int64, p DevicePolicy) 
 	if (p.Enabled && strings.TrimSpace(p.CameraID) == "") ||
 		p.LockAfterSeconds < 1 || p.LockAfterSeconds > 60 ||
 		p.CooldownSeconds < 5 || p.CooldownSeconds > 3600 ||
-		p.FPS < 1 || p.FPS > 5 || len(p.TrustedUserIDs) > 32 {
+		p.FPS < 1 || p.FPS > 5 || len(p.TrustedUserIDs) > 32 ||
+		(p.ReidThreshold != nil && (*p.ReidThreshold <= 0 || *p.ReidThreshold > 1)) {
 		return ErrDevicePolicy
 	}
 	if p.TrustedUserIDs == nil {

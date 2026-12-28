@@ -60,11 +60,11 @@ type FaceAnalyzer struct {
 	// concurrent analysis or cleanup when a run stops.
 	frameMu sync.Mutex
 	epoch   uint64
-	session personSession
+	session ReidSession
 }
 
 func (a *FaceAnalyzer) resetFrameState() {
-	a.session = personSession{}
+	a.session = ReidSession{}
 	a.motion = motionDetector{}
 	a.lastPresence = time.Time{}
 	a.resetEyes()
@@ -234,6 +234,51 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		a.resetEyes()
 	}
 	return verdict, nil
+}
+
+// updateSession maps the guard's verdict onto the shared trusted-person
+// session tracker used by both the local guard and the fleet device guard.
+func (a *FaceAnalyzer) updateSession(v *Verdict, img *engine.Image, now time.Time, settings Settings, index []recognizer.Template, identity recognizer.Result, faceIndex int, matchedTrusted bool, detectorIssue string) {
+	boxes := make([][4]float32, len(v.Faces))
+	for i := range v.Faces {
+		boxes[i] = v.Faces[i].BBox
+	}
+	result := a.session.Update(a.reidProvider, ReidConfig{
+		SessionMode:   settings.Trigger == TriggerNoKnownFace && settings.PersonDetection && settings.PersonReid,
+		ReidThreshold: settings.ReidThreshold,
+		LockAfter:     settings.lockAfter(),
+	}, ReidFrame{
+		Image:            img,
+		Now:              now,
+		Faces:            boxes,
+		Persons:          v.Persons,
+		TrustedFaceIndex: faceIndex,
+		MatchedTrusted:   matchedTrusted,
+		IdentityID:       identity.EmployeeID,
+		IdentityName:     identity.Name,
+		Authorized: func(id int64) bool {
+			for _, template := range index {
+				if template.EmployeeID == id {
+					return true
+				}
+			}
+			return false
+		},
+		DetectorIssue: detectorIssue,
+	})
+	v.TrustedPresent = result.TrustedPresent
+	v.SessionMode = result.SessionMode
+	v.ReidLowThreshold = result.ReidLowThreshold
+	v.ReidScores = result.ReidScores
+	v.ReidReason = result.ReidReason
+	v.SessionActive = result.SessionActive
+	v.TrustedName = result.TrustedName
+	v.SessionSince = result.SessionSince
+	v.GallerySize = result.GallerySize
+	v.ReidSimilarity = result.ReidSimilarity
+	v.MatchedPerson = result.MatchedPerson
+	v.RegionBox = result.RegionBox
+	v.RegionThreshold = result.RegionThreshold
 }
 
 // idleAllows reports whether the user has been idle long enough to apply the

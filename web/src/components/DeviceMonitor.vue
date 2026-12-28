@@ -11,7 +11,7 @@ const {status, frame, unavailable} = useGuardSnapshot(null, {
   async status(signal) {
     const data = await devicesApi.analysis(id, signal)
     return {
-      ...data, persons: [], unusable_faces: 0, trigger: data.trigger || policy.trigger,
+      ...data, persons: data.persons || [], unusable_faces: 0, trigger: data.trigger || policy.trigger,
       running: data.running && data.state === 'guarding',
     }
   },

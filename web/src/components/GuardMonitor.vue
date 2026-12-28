@@ -1,7 +1,7 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import {formatScore} from '../errors'
-import {policyReasons, triggers} from '../deviceGuard'
+import {policyReasons, reidReasons, triggers} from '../deviceGuard'
 import ReidTrend from './ReidTrend.vue'
 
 const props = defineProps({status: {type: Object, required: true}, frame: String, unavailable: Boolean, fleet: Boolean})
@@ -10,14 +10,6 @@ let clock
 onMounted(() => { clock = setInterval(() => (now.value = Date.now()), 500) })
 onUnmounted(() => clearInterval(clock))
 
-const reasons = {
-  face_seed: '首次采样', face_update: '人脸与历史样本', face_only: '人脸确认',
-  match: '外貌匹配', uncertain: '外貌待确认', mismatch: '外貌失配', missing: '未检测到人体',
-  no_session: '等待受信人脸', eyes_closed: '确认闭眼', reid_unavailable: 'ReID 不可用',
-  detector_unavailable: '人体检测不可用', inference_error: '本次比对失败',
-  disabled: '未使用在场会话', expired: '会话已到期',
-  region_match: '历史区域跟踪', region_static: '历史区域待确认', region_low: '历史区域失配',
-}
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false})
 function time(at) {
   const value = Date.parse(at)
@@ -121,12 +113,13 @@ const boxes = computed(() => detections.value.filter(d => d.style))
       <aside v-if="status.running">
         <header>
           <h4>判定依据</h4>
-          <span v-if="fleet" class="muted">触发条件：{{ triggers[status.trigger] || '未设置' }}</span>
+          <span v-if="fleet" class="muted">触发条件：{{ triggers[status.trigger] || '未设置' }}{{ status.session_mode ? ' · 在场会话模式' : '' }}</span>
           <span v-else class="muted">{{ status.session_mode ? '在场会话模式' : '传统判定' }}</span>
         </header>
         <div class="reason" :class="{alert: status.triggering}">
           <strong v-if="fleet">{{ policyReasons[status.reason] || '等待判定' }}</strong>
-          <strong v-else>{{ reasons[status.reid_reason] || '等待判定' }}</strong>
+          <strong v-else>{{ reidReasons[status.reid_reason] || '等待判定' }}</strong>
+          <p v-if="fleet && status.session_mode" class="muted">在场会话：{{ reidReasons[status.reid_reason] || '—' }}</p>
           <p v-if="status.decision_reason">{{ status.decision_reason }}</p>
         </div>
         <dl v-if="status.session_mode" class="facts">
@@ -135,7 +128,7 @@ const boxes = computed(() => detections.value.filter(d => d.style))
           <div><dt>外貌样本</dt><dd>{{ status.gallery_size ?? 0 }} 份</dd></div>
           <div><dt>外貌相似度</dt><dd>{{ formatScore(status.reid_similarity) }}</dd></div>
         </dl>
-        <div v-if="fleet" class="counts">已信任 {{ status.known_faces }} · 未信任 {{ status.unknown_faces }}</div>
+        <div v-if="fleet" class="counts">人体 {{ status.persons.length }} · 已信任 {{ status.known_faces }} · 未信任 {{ status.unknown_faces }}</div>
         <div v-else class="counts">人体 {{ status.persons.length }} · 授信 {{ status.known_faces }} · 未授信 {{ status.unknown_faces }} · 质量不足 {{ status.unusable_faces }}</div>
         <ul class="detections">
           <li v-for="(item, i) in detections" :key="i" :class="item.tone">

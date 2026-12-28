@@ -6,9 +6,15 @@ import {triggers} from '../deviceGuard'
 
 const props = defineProps({device: {type: Object, required: true}})
 const emit = defineEmits(['saved', 'cancel'])
-const draft = ref({...props.device.policy})
+const draft = ref({
+  ...props.device.policy,
+  person_detection: props.device.policy.person_detection ?? true,
+  person_reid: props.device.policy.person_reid ?? true,
+  reid_threshold: props.device.policy.reid_threshold ?? 0.5,
+})
 const trusted = ref(null)
 const cameras = computed(() => props.device.status.cameras || [])
+const sessionMode = computed(() => draft.value.trigger === 'no_known_face' && draft.value.person_detection && draft.value.person_reid)
 const error = ref('')
 const saving = ref(false)
 const controller = new AbortController()
@@ -16,6 +22,10 @@ onUnmounted(() => controller.abort())
 
 async function save() {
   if (!trusted.value || saving.value) return
+  if (!(draft.value.reid_threshold > 0 && draft.value.reid_threshold <= 1)) {
+    error.value = '外貌相似度阈值需大于 0 且不超过 1'
+    return
+  }
   const ids = trusted.value.map(user => user.id)
   saving.value = true
   error.value = ''
@@ -54,6 +64,16 @@ async function save() {
         <label>触发延迟 · 秒<input type="number" v-model.number="draft.lock_after_seconds" min="1" max="60" required /></label>
         <label>冷却时间 · 秒<input type="number" v-model.number="draft.cooldown_seconds" min="5" max="3600" required /></label>
         <label>每秒采样帧数<input type="number" v-model.number="draft.fps" min="1" max="5" required /></label>
+      </div>
+      <h4>在场会话 · 行人重识别 ReID</h4>
+      <p class="muted">
+        {{ sessionMode ? '按当前设置，保存后可使用在场会话。' : '选择「没有信任的人」并开启人体检测和外貌一致性，才会使用在场会话。' }}
+        由信任的人脸建立会话并采集外貌样本；人脸离开画面时，持续匹配的人体可维持信任。会话到期后需要重新识别人脸。
+      </p>
+      <div class="fields">
+        <label class="check"><input type="checkbox" v-model="draft.person_detection" /> 人体检测</label>
+        <label class="check"><input type="checkbox" v-model="draft.person_reid" /> 外貌一致性（换人检测）</label>
+        <label>外貌相似度阈值<input type="number" v-model.number="draft.reid_threshold" min="0.01" max="1" step="0.01" :disabled="!draft.person_reid" /></label>
       </div>
       <label class="check"><input type="checkbox" v-model="draft.wake_on_trusted" /> 自动锁屏后，信任的人返回时点亮屏幕</label>
       <span class="muted">需要设备允许点亮屏幕。点亮不会解锁。</span>

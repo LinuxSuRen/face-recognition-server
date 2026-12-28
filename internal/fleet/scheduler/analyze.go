@@ -7,8 +7,10 @@ import (
 	"image/jpeg"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
+	"github.com/LinuxSuRen/face-recognition-server/internal/guard"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
 )
 
@@ -16,7 +18,9 @@ type verdict struct {
 	trusted, stranger bool
 	width, height     int
 	faces             []Detection
+	persons           []engine.PersonBox
 	jpeg              []byte
+	ReidInfo
 }
 
 func (v verdict) triggered(trigger string) bool {
@@ -24,14 +28,15 @@ func (v verdict) triggered(trigger string) bool {
 	case "unknown_face":
 		return !v.trusted && v.stranger
 	case "no_known_face":
-		return !v.trusted
+		// A matched body can maintain, but never establish, trust.
+		return !v.trusted && !v.TrustedPresent
 	case "no_face":
 		return !v.trusted && !v.stranger
 	}
 	return false
 }
 
-func (g *Guard) analyze(data []byte) (verdict, error) {
+func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 	// Compressed size alone does not bound decoded image allocations.
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || cfg.Width*cfg.Height > 4096*2160 {
@@ -41,12 +46,28 @@ func (g *Guard) analyze(data []byte) (verdict, error) {
 	if err != nil {
 		return verdict{}, err
 	}
+	native := engine.FromGoImage(img)
 	s := g.s
 	version := s.model.ModelVersion()
 	if version == "" || !g.live() {
 		return verdict{}, engine.ErrEngineUnavailable
 	}
-	faces, err := s.model.Extract(engine.FromGoImage(img))
+	policy := g.device.Policy
+	// Whole-body detections carry the presence of the trusted person while
+	// the face is out of view. Without a model the session degrades to faces
+	// and reports why; it never guesses trust from a missing detector.
+	var persons []engine.PersonBox
+	detectorIssue := ""
+	if policy.PersonDetectionEnabled() {
+		if s.person == nil || !s.person.PersonDetectionSupported() {
+			detectorIssue = "detector_unavailable"
+		} else if detected, detectErr := s.person.DetectPersons(native); detectErr != nil {
+			detectorIssue = "inference_error"
+		} else {
+			persons = detected
+		}
+	}
+	faces, err := s.model.Extract(native)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -57,28 +78,86 @@ func (g *Guard) analyze(data []byte) (verdict, error) {
 	if err != nil || !owner.Enabled {
 		return verdict{}, errors.New("inactive fleet owner")
 	}
-	v := verdict{width: cfg.Width, height: cfg.Height, jpeg: data, faces: make([]Detection, 0, len(faces))}
-	if len(faces) == 0 {
-		return v, nil
+	v := verdict{
+		width: cfg.Width, height: cfg.Height, jpeg: data,
+		faces: make([]Detection, 0, len(faces)), persons: persons,
 	}
 	// Login samples exclude disabled accounts, unbound employees, automatic
 	// enrollment and personal samples made dormant by an employee binding.
-	samples, err := s.db.AllUserFaces(g.ctx)
-	if err != nil {
-		return verdict{}, err
+	// An empty frame with no open session cannot start or maintain trust, so
+	// it does not need the full sample set on every tick.
+	var samples []store.UserFace
+	if len(faces) > 0 || g.session.Identity() != 0 {
+		samples, err = s.db.AllUserFaces(g.ctx)
+		if err != nil {
+			return verdict{}, err
+		}
 	}
-	for _, face := range faces {
+	// A session may only keep an identity that is still allowed and still has
+	// live samples. Removing a trusted account therefore expires its session
+	// on the next frame instead of waiting for the next policy change.
+	trustedIDs := make(map[int64]struct{})
+	for _, sample := range samples {
+		if sample.UserID == owner.ID || slices.Contains(policy.TrustedUserIDs, sample.UserID) {
+			trustedIDs[sample.UserID] = struct{}{}
+		}
+	}
+	var identity int64
+	trustedFaceIndex := -1
+	for i, face := range faces {
 		det := Detection{Box: face.Face.BBoxXYXY, Status: "unknown"}
 		id, score := identify(face.Embedding, samples, version, s.threshold)
-		if id > 0 && (id == owner.ID || slices.Contains(g.device.Policy.TrustedUserIDs, id)) {
+		if id > 0 && (id == owner.ID || slices.Contains(policy.TrustedUserIDs, id)) {
 			v.trusted = true
 			det.Status = "known"
 			det.Similarity = &score
+			// Keep the existing session when several trusted faces are visible.
+			if trustedFaceIndex < 0 || id == g.session.Identity() {
+				identity, trustedFaceIndex = id, i
+			}
 		} else {
 			// Unusable faces are never evidence that the owner is alone.
 			v.stranger = true
 		}
 		v.faces = append(v.faces, det)
+	}
+	faceBoxes := make([][4]float32, len(v.faces))
+	for i := range v.faces {
+		faceBoxes[i] = v.faces[i].Box
+	}
+	result := g.session.Update(s.reid, guard.ReidConfig{
+		SessionMode:   policy.Trigger == "no_known_face" && policy.PersonDetectionEnabled() && policy.PersonReidEnabled(),
+		ReidThreshold: policy.EffectiveReidThreshold(),
+		LockAfter:     time.Duration(policy.LockAfterSeconds) * time.Second,
+	}, guard.ReidFrame{
+		Image:            native,
+		Now:              at,
+		Faces:            faceBoxes,
+		Persons:          persons,
+		TrustedFaceIndex: trustedFaceIndex,
+		MatchedTrusted:   trustedFaceIndex >= 0,
+		IdentityID:       identity,
+		// The fleet projection deliberately carries no account names.
+		IdentityName: "",
+		Authorized: func(id int64) bool {
+			_, ok := trustedIDs[id]
+			return ok
+		},
+		DetectorIssue: detectorIssue,
+	})
+	v.ReidInfo = ReidInfo{
+		TrustedPresent:   result.TrustedPresent,
+		SessionActive:    result.SessionActive,
+		SessionSince:     result.SessionSince,
+		GallerySize:      result.GallerySize,
+		ReidSimilarity:   result.ReidSimilarity,
+		ReidScores:       result.ReidScores,
+		MatchedPerson:    result.MatchedPerson,
+		ReidLowThreshold: result.ReidLowThreshold,
+		ReidReason:       result.ReidReason,
+		SessionMode:      result.SessionMode,
+		RegionBox:        result.RegionBox,
+		RegionThreshold:  result.RegionThreshold,
 	}
 	return v, nil
 }

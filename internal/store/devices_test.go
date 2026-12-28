@@ -222,6 +222,36 @@ func TestDevicePolicyValidation(t *testing.T) {
 	}
 }
 
+func TestDevicePolicyReidDefaultsAndValidation(t *testing.T) {
+	var legacy DevicePolicy
+	if !legacy.PersonDetectionEnabled() || !legacy.PersonReidEnabled() || legacy.EffectiveReidThreshold() != 0.5 {
+		t.Fatal("older policies without ReID fields must default to an enabled session")
+	}
+	ctx := context.Background()
+	s := openTestStore(t)
+	d := testDevice(t, s, deviceUser(t, s, "alice"), "cert")
+	detection, reid, threshold := true, false, 0.65
+	p := d.Policy
+	p.PersonDetection, p.PersonReid, p.ReidThreshold = &detection, &reid, &threshold
+	p.Enabled, p.CameraID, p.LockAfterSeconds, p.CooldownSeconds, p.FPS, p.WakeOnTrusted = true, "cam", 1, 5, 1, true
+	p.TrustedUserIDs = []int64{}
+	if err := s.SaveDevicePolicy(ctx, d.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetDevice(ctx, d.ID)
+	if err != nil || !reflect.DeepEqual(got.Policy, p) || got.Policy.PersonReidEnabled() || got.Policy.EffectiveReidThreshold() != 0.65 {
+		t.Fatalf("ReID policy round trip failed: %+v %v", got.Policy, err)
+	}
+	for _, bad := range []float64{0, -1, 1.1} {
+		invalid := p
+		value := bad
+		invalid.ReidThreshold = &value
+		if err := s.SaveDevicePolicy(ctx, d.ID, invalid); !errors.Is(err, ErrDevicePolicy) {
+			t.Errorf("accepted ReID threshold %v: %v", bad, err)
+		}
+	}
+}
+
 func TestDeviceAuditCapPerDevice(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
