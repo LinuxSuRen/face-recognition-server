@@ -15,9 +15,6 @@ permissions:
   contents: write
   packages: write
 
-env:
-  ONNXRUNTIME_VERSION: "1.31.0"
-
 jobs:
   resolve:
     runs-on: ubuntu-latest
@@ -88,24 +85,27 @@ jobs:
           cd web && pnpm install --frozen-lockfile && pnpm build
           rm -rf ../internal/httpui/dist
           cp -r dist ../internal/httpui/dist
-      - name: Install toolchain and onnxruntime
+      - name: Install toolchain
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
-          curl -fL --retry 4 -o ort.tgz \
-            "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
-          tar -xzf ort.tgz
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            clang file gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - name: Build release binaries
         env:
           CGO_ENABLED: '1'
-          CC: clang
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           mkdir -p out
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+          CC=clang go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
             -o out/face-recognition-server_linux_amd64 ./cmd/server
+          GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION}" \
+            -o out/face-recognition-server_linux_arm64 ./cmd/server
+          file out/face-recognition-server_linux_*
           cd out
-          tar -czf face-recognition-server_${VERSION}_linux_amd64.tar.gz \
-            face-recognition-server_linux_amd64
+          for arch in amd64 arm64; do
+            tar -czf "face-recognition-server_${VERSION}_linux_${arch}.tar.gz" \
+              "face-recognition-server_linux_${arch}"
+          done
           sha256sum ./*.tar.gz > sha256sums.txt
       - name: Create the GitHub release
         env:
@@ -127,8 +127,11 @@ jobs:
           The image ships the web UI, the ONNX models, onnxruntime and
           ffmpeg; mount a volume at /app/data to keep the face database.
 
+          **Binaries** are attached for linux/amd64 and linux/arm64.
+
           **Checksums** are in sha256sums.txt next to the tarballs.
 
           See the README for configuration and the HTTP API." \
             out/face-recognition-server_${VERSION}_linux_amd64.tar.gz \
+            out/face-recognition-server_${VERSION}_linux_arm64.tar.gz \
             out/sha256sums.txt

@@ -23,7 +23,13 @@ case "$(uname -s)" in
 esac
 case "$(uname -m)" in
     x86_64 | amd64) platform_arch=x64 ;;
-    arm64 | aarch64) platform_arch=arm64 ;;
+    arm64 | aarch64)
+        if [ "$platform_os" = linux ]; then
+            platform_arch=aarch64
+        else
+            platform_arch=arm64
+        fi
+        ;;
     *)
         echo "unsupported architecture $(uname -m); install onnxruntime manually and set FACE_RECOGNITION_ORT_LIB" >&2
         exit 1
@@ -41,6 +47,7 @@ lib_path="$target/lib/$lib_name"
 # checksums of the assets this project has verified end to end
 declare -A pinned_sha256=(
     ["linux-x64"]="cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"
+    ["linux-aarch64"]="c5b8b3cca31f3d643a3b313b8f42e2d0f16a4fcefd02cda343d97bd5306afaab"
 )
 key="${platform_os}-${platform_arch}"
 expected="${ONNXRUNTIME_SHA256:-${pinned_sha256[$key]:-}}"
