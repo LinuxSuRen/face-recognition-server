@@ -186,8 +186,8 @@ If moving from Docker, stop the container first to free the port.
 
 Releases are cut by pushing a `v*` tag: the
 [release workflow](.github/workflows/release.yml) publishes the multi-arch
-GHCR image, the linux/amd64 binary tarball with checksums and the GitHub
-release in one go.
+GHCR image, the linux/amd64 and linux/arm64 binary tarballs with checksums
+and the GitHub release in one go.
 
 > The onnxruntime shared library version must match the one expected by
 > [onnxruntime_go](https://github.com/yalue/onnxruntime_go) (1.31.0 at the
