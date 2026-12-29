@@ -72,10 +72,10 @@ func TestDevicesDisabled(t *testing.T) {
 
 type deviceFixture struct {
 	*fakeDeviceHub
-	db                       *store.Store
+	db                         *store.Store
 	owner, other, admin, actor *store.User
-	handler                  http.Handler
-	path                     string
+	handler                    http.Handler
+	path                       string
 }
 
 func newDeviceFixture(t *testing.T) *deviceFixture {
