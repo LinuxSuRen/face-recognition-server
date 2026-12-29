@@ -191,7 +191,7 @@ func TestDevicePolicyValidation(t *testing.T) {
 	for i := 0; i < 33; i++ {
 		ids = append(ids, deviceUser(t, s, fmt.Sprint(i)))
 	}
-	p := DevicePolicy{Enabled: true, CameraID: "cam", Trigger: "unknown_face", LockAfterSeconds: 1, CooldownSeconds: 5, FPS: 1, WakeOnTrusted: true, TrustedUserIDs: ids[:32]}
+	p := DevicePolicy{Enabled: true, CameraID: "cam", Trigger: "unknown_face", LockAfterSeconds: 1, CooldownSeconds: 5, FPS: 1, WakeOnTrusted: true, TrustedUserIDs: ids[:32], TrustedEmployeeIDs: []int64{}}
 	if err := s.SaveDevicePolicy(ctx, d.ID, p); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +235,7 @@ func TestDevicePolicyReidDefaultsAndValidation(t *testing.T) {
 	p.PersonDetection, p.PersonReid, p.ReidThreshold = &detection, &reid, &threshold
 	p.Enabled, p.CameraID, p.LockAfterSeconds, p.CooldownSeconds, p.FPS, p.WakeOnTrusted = true, "cam", 1, 5, 1, true
 	p.TrustedUserIDs = []int64{}
+	p.TrustedEmployeeIDs = []int64{}
 	if err := s.SaveDevicePolicy(ctx, d.ID, p); err != nil {
 		t.Fatal(err)
 	}
@@ -297,9 +298,9 @@ func TestDeviceCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Policy.TrustedUserIDs = []int64{disabled.ID, bob, 999, alice.ID}
-	a := DeviceCandidate{ID: alice.ID, Username: "alice", DisplayName: "小明_100%"}
-	b := DeviceCandidate{ID: bob, Username: "Bob", DisplayName: "display name"}
-	want := []DeviceCandidate{{ID: disabled.ID}, b, {ID: 999}, a}
+	a := DeviceCandidate{ID: alice.ID, Username: "alice", DisplayName: "小明_100%", Kind: "account"}
+	b := DeviceCandidate{ID: bob, Username: "Bob", DisplayName: "display name", Kind: "account"}
+	want := []DeviceCandidate{{ID: disabled.ID, Kind: "account"}, b, {ID: 999, Kind: "account"}, a}
 	for _, tc := range []struct {
 		q           string
 		page, total int
@@ -309,13 +310,13 @@ func TestDeviceCandidates(t *testing.T) {
 		{" oB ", 1, 1, []DeviceCandidate{b}}, {"明_", 1, 1, []DeviceCandidate{a}}, {"%", 1, 1, []DeviceCandidate{a}},
 		{"hidden", 1, 0, []DeviceCandidate{}}, {"owner", 1, 0, []DeviceCandidate{}},
 	} {
-		data, selected, total, err := s.DeviceCandidates(ctx, d, tc.q, tc.page, 1)
+		data, selected, total, err := s.DeviceCandidates(ctx, d, tc.q, tc.page, 1, true)
 		if err != nil || total != tc.total || !reflect.DeepEqual(data, tc.data) || !reflect.DeepEqual(selected, want) {
 			t.Errorf("query %q page %d: data=%+v selected=%+v total=%d err=%v", tc.q, tc.page, data, selected, total, err)
 		}
 	}
 	raw, err := json.Marshal(a)
-	if err != nil || string(raw) != fmt.Sprintf(`{"id":%d,"username":"alice","display_name":"小明_100%%"}`, alice.ID) {
+	if err != nil || string(raw) != fmt.Sprintf(`{"id":%d,"username":"alice","display_name":"小明_100%%","kind":"account"}`, alice.ID) {
 		t.Fatalf("candidate JSON %s %v", raw, err)
 	}
 }
@@ -379,5 +380,98 @@ func TestDeviceDecisionMigration(t *testing.T) {
 	var columns string
 	if err := s.db.QueryRow(`SELECT group_concat(name) FROM pragma_table_info('device_events')`).Scan(&columns); err != nil || columns != "id,device_id,kind,created_at,trigger,reason,elapsed_ms,lock_after_seconds" {
 		t.Fatalf("unexpected audit schema %s %v", columns, err)
+	}
+}
+
+func enrollEmployee(t *testing.T, s *Store, employeeNo, name string, enabled bool) *Employee {
+	t.Helper()
+	e, err := s.CreateEmployee(context.Background(), employeeNo, name, "", enabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTemplate(context.Background(), e.ID, Enrollment{Embedding: []float32{1, 0}, ModelVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestDeviceCandidatesIncludeEmployees(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	owner := deviceUser(t, s, "owner")
+	d := testDevice(t, s, owner, "cert")
+	employee := enrollEmployee(t, s, "E001", "张三", true)
+	bound := enrollEmployee(t, s, "E002", "李四", true)
+	if err := s.SetBoundEmployee(ctx, owner, &bound.ID); err != nil {
+		t.Fatal(err)
+	}
+	enrollEmployee(t, s, "E003", "王五", false)
+
+	// accounts-only must exclude employees entirely
+	data, selected, total, err := s.DeviceCandidates(ctx, d, "", 1, 20, true)
+	if err != nil || total != 0 || len(data) != 0 || len(selected) != 0 {
+		t.Fatalf("accounts-only: data=%+v total=%d err=%v", data, total, err)
+	}
+	// with employees, only the unbound enabled employee appears
+	data, selected, total, err = s.DeviceCandidates(ctx, d, "", 1, 20, false)
+	if err != nil || total != 1 || len(data) != 1 || len(selected) != 0 {
+		t.Fatalf("employee candidates: data=%+v total=%d err=%v", data, total, err)
+	}
+	want := DeviceCandidate{ID: employee.ID, Username: "E001", DisplayName: "张三", Kind: "employee"}
+	if !reflect.DeepEqual(data[0], want) {
+		t.Fatalf("employee candidate = %+v, want %+v", data[0], want)
+	}
+	// search must not surface a bound or disabled employee
+	if _, _, total, err = s.DeviceCandidates(ctx, d, "李四", 1, 20, false); err != nil || total != 0 {
+		t.Fatalf("bound employee searchable: total=%d err=%v", total, err)
+	}
+	if _, _, total, err = s.DeviceCandidates(ctx, d, "王五", 1, 20, false); err != nil || total != 0 {
+		t.Fatalf("disabled employee searchable: total=%d err=%v", total, err)
+	}
+	// selected returns employees with kind and preserves policy order
+	d.Policy.TrustedEmployeeIDs = []int64{employee.ID}
+	d.Policy.TrustedUserIDs = []int64{deviceUser(t, s, "colleague")}
+	_, selected, _, err = s.DeviceCandidates(ctx, d, "", 1, 20, false)
+	if err != nil || len(selected) != 2 || selected[0].Kind != "account" || selected[1].Kind != "employee" || selected[1].ID != employee.ID {
+		t.Fatalf("selected split: %+v err=%v", selected, err)
+	}
+}
+
+func TestDevicePolicyEmployeeValidation(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	owner := deviceUser(t, s, "owner")
+	d := testDevice(t, s, owner, "cert")
+	employee := enrollEmployee(t, s, "E001", "张三", true)
+	bound := enrollEmployee(t, s, "E002", "李四", true)
+	if err := s.SetBoundEmployee(ctx, owner, &bound.ID); err != nil {
+		t.Fatal(err)
+	}
+	base := d.Policy
+	base.Enabled, base.CameraID = true, "cam"
+	base.TrustedUserIDs, base.TrustedEmployeeIDs = []int64{}, []int64{}
+
+	p := base
+	p.TrustedEmployeeIDs = []int64{employee.ID}
+	if err := s.SaveDevicePolicy(ctx, d.ID, p); err != nil {
+		t.Fatalf("valid unbound employee rejected: %v", err)
+	}
+	for _, bad := range [][]int64{{bound.ID}, {9999}} {
+		p := base
+		p.TrustedEmployeeIDs = bad
+		if err := s.SaveDevicePolicy(ctx, d.ID, p); !errors.Is(err, ErrDevicePolicy) {
+			t.Fatalf("invalid employees %v accepted: %v", bad, err)
+		}
+	}
+	// combined account+employee cap
+	ids := []int64{}
+	for i := 0; i < 32; i++ {
+		ids = append(ids, deviceUser(t, s, fmt.Sprint(i)))
+	}
+	p = base
+	p.TrustedUserIDs = ids
+	p.TrustedEmployeeIDs = []int64{employee.ID}
+	if err := s.SaveDevicePolicy(ctx, d.ID, p); !errors.Is(err, ErrDevicePolicy) {
+		t.Fatalf("33 trusted identities accepted: %v", err)
 	}
 }

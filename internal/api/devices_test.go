@@ -67,9 +67,10 @@ func TestDevicesDisabled(t *testing.T) {
 
 type deviceFixture struct {
 	*fakeDeviceHub
+	db                       *store.Store
 	owner, other, admin, actor *store.User
-	handler                    http.Handler
-	path                       string
+	handler                  http.Handler
+	path                     string
 }
 
 func newDeviceFixture(t *testing.T) *deviceFixture {
@@ -86,7 +87,7 @@ func newDeviceFixture(t *testing.T) *deviceFixture {
 		}
 		return u
 	}
-	f := &deviceFixture{fakeDeviceHub: new(fakeDeviceHub), owner: user("owner", "user"), other: user("other", "user"), admin: user("admin", auth.AdminRole)}
+	f := &deviceFixture{fakeDeviceHub: new(fakeDeviceHub), db: db, owner: user("owner", "user"), other: user("other", "user"), admin: user("admin", auth.AdminRole)}
 	f.actor = f.owner
 	for _, u := range []*store.User{f.owner, f.other} {
 		if err := db.CreateDeviceToken(t.Context(), u.ID, u.Username, time.Now().Add(time.Minute)); err != nil {
@@ -260,4 +261,41 @@ func TestDeviceTokenAndRedaction(t *testing.T) {
 	}
 	f.actor = f.owner
 	f.do(t, "POST", f.path+"/wake", "", 503)
+}
+
+func TestDeviceEmployeeCandidatesAdminOnly(t *testing.T) {
+	f := newDeviceFixture(t)
+	e, err := f.db.CreateEmployee(t.Context(), "E001", "张三", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.AddTemplate(t.Context(), e.ID, store.Enrollment{Embedding: []float32{1, 0}, ModelVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	// owners see accounts only
+	f.actor = f.owner
+	w := f.do(t, "GET", f.path+"/candidates", "", 200)
+	if strings.Contains(w.Body.String(), `"kind":"employee"`) || strings.Contains(w.Body.String(), "张三") {
+		t.Fatalf("owner must not see employees: %s", w.Body)
+	}
+	// admins see employees
+	f.actor = f.admin
+	w = f.do(t, "GET", f.path+"/candidates", "", 200)
+	if !strings.Contains(w.Body.String(), `"kind":"employee"`) || !strings.Contains(w.Body.String(), "张三") {
+		t.Fatalf("admin must see employees: %s", w.Body)
+	}
+	// an admin sets an employee, then a non-admin owner save must preserve it
+	f.actor = f.admin
+	f.do(t, "PUT", f.path+"/policy", `{"enabled":true,"camera_id":"cam","trigger":"no_face","lock_after_seconds":2,"cooldown_seconds":60,"fps":2,"wake_on_trusted":false,"trusted_user_ids":[],"trusted_employee_ids":[`+fmt.Sprint(e.ID)+`]}`, 200)
+	f.actor = f.owner
+	f.do(t, "PUT", f.path+"/policy", `{"enabled":true,"camera_id":"cam","trigger":"no_face","lock_after_seconds":2,"cooldown_seconds":60,"fps":2,"wake_on_trusted":false,"trusted_user_ids":[],"trusted_employee_ids":[]}`, 200)
+	var deviceID int64
+	fmt.Sscanf(strings.TrimPrefix(f.path, "/"), "%d", &deviceID)
+	d, err := f.db.GetDevice(t.Context(), deviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Policy.TrustedEmployeeIDs) != 1 || d.Policy.TrustedEmployeeIDs[0] != e.ID {
+		t.Fatalf("owner save must preserve admin employees: %+v", d.Policy.TrustedEmployeeIDs)
+	}
 }

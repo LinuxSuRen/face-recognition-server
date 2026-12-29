@@ -87,8 +87,13 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 	// An empty frame with no open session cannot start or maintain trust, so
 	// it does not need the full sample set on every tick.
 	var samples []store.UserFace
+	var templates []store.MatchTemplate
 	if len(faces) > 0 || g.session.Identity() != 0 {
 		samples, err = s.db.AllUserFaces(g.ctx)
+		if err != nil {
+			return verdict{}, err
+		}
+		templates, err = s.db.ListUnboundEmployeeTemplates(g.ctx)
 		if err != nil {
 			return verdict{}, err
 		}
@@ -102,12 +107,21 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 			trustedIDs[sample.UserID] = struct{}{}
 		}
 	}
+	for _, template := range templates {
+		if slices.Contains(policy.TrustedEmployeeIDs, template.EmployeeID) {
+			trustedIDs[-template.EmployeeID] = struct{}{}
+		}
+	}
 	var identity int64
 	trustedFaceIndex := -1
 	for i, face := range faces {
 		det := Detection{Box: face.Face.BBoxXYXY, Status: "unknown"}
-		id, score := identify(face.Embedding, samples, version, s.threshold)
-		if id > 0 && (id == owner.ID || slices.Contains(policy.TrustedUserIDs, id)) {
+		id, score := identify(face.Embedding, samples, templates, version, s.threshold)
+		// Accounts carry positive ids; employees carry negative ids so the two
+		// id spaces never collide.
+		trusted := (id > 0 && (id == owner.ID || slices.Contains(policy.TrustedUserIDs, id))) ||
+			(id < 0 && slices.Contains(policy.TrustedEmployeeIDs, -id))
+		if trusted {
 			v.trusted = true
 			det.Status = "known"
 			det.Similarity = &score
@@ -162,13 +176,28 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 	return v, nil
 }
 
-// Rank all enabled account samples before applying the device allowlist. A
-// better match to an outsider, or a tie across accounts, must not grant trust.
+// Rank all enabled account samples and employee templates before applying the
+// device allowlist. A better match to an outsider, or a tie across identities,
+// must not grant trust. Accounts return positive ids, employees negative ids.
 // Use the unrounded known threshold (recognizer.Match uses the unknown gate).
-func identify(query []float32, samples []store.UserFace, version string, threshold float64) (int64, float64) {
+func identify(query []float32, accounts []store.UserFace, employees []store.MatchTemplate, version string, threshold float64) (int64, float64) {
 	var id int64
 	best := math.Inf(-1)
-	for _, f := range samples {
+	consider := func(candidate int64, dot, a, b float64) {
+		if a <= 1e-12 || b <= 1e-12 {
+			return
+		}
+		score := dot / math.Sqrt(a*b)
+		if !(score >= threshold) || math.IsInf(score, 0) {
+			return
+		}
+		if score > best {
+			best, id = score, candidate
+		} else if score == best && id != candidate {
+			id = 0
+		}
+	}
+	for _, f := range accounts {
 		if f.ModelVersion != version || f.EmbeddingDim != len(query) || len(f.Embedding) != 4*len(query) {
 			continue
 		}
@@ -180,18 +209,21 @@ func identify(query []float32, samples []store.UserFace, version string, thresho
 			a += x * x
 			b += y * y
 		}
-		if a <= 1e-12 || b <= 1e-12 {
+		consider(f.UserID, dot, a, b)
+	}
+	for _, t := range employees {
+		if t.ModelVersion != version || len(t.Embedding) != len(query) {
 			continue
 		}
-		score := dot / math.Sqrt(a*b)
-		if !(score >= threshold) || math.IsInf(score, 0) {
-			continue
+		var dot, a, b float64
+		for i, value := range query {
+			x := float64(value)
+			y := float64(t.Embedding[i])
+			dot += x * y
+			a += x * x
+			b += y * y
 		}
-		if score > best {
-			best, id = score, f.UserID
-		} else if score == best && id != f.UserID {
-			id = 0
-		}
+		consider(-t.EmployeeID, dot, a, b)
 	}
 	return id, best
 }

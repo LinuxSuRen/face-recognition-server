@@ -663,3 +663,43 @@ func TestPreviewBoundToAnalysisAndGeneration(t *testing.T) {
 		t.Fatal("obsolete frame survived replacement")
 	}
 }
+
+func TestTrustIncludesUnboundEmployees(t *testing.T) {
+	ctx := t.Context()
+	query := []float32{1, 0}
+	s, d := setup(t, func(*engine.Image) ([]engine.ExtractedFace, error) {
+		return []engine.ExtractedFace{{Embedding: query}}, nil
+	})
+	e, err := s.db.CreateEmployee(ctx, "E001", "张三", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.AddTemplate(ctx, e.ID, store.Enrollment{Embedding: query, ModelVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	analyze := func(g *Guard) verdict {
+		t.Helper()
+		v, err := g.analyze(frame(t, 1), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// unlisted unbound employee is a stranger
+	if v := analyze(s.Attach(ctx, d, unexpected)); v.trusted || !v.stranger {
+		t.Fatalf("unbound employee must be a stranger by default: %+v", v)
+	}
+	// listed unbound employee is trusted
+	d.Policy.TrustedEmployeeIDs = []int64{e.ID}
+	if v := analyze(s.Attach(ctx, d, unexpected)); !v.trusted || v.stranger {
+		t.Fatalf("listed employee must be trusted: %+v", v)
+	}
+	// binding the employee to the owner makes it match as the account, never
+	// as a duplicate employee id (which would be an ambiguous id=0)
+	if err := s.db.SetBoundEmployee(ctx, d.OwnerID, &e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if v := analyze(s.Attach(ctx, d, unexpected)); !v.trusted {
+		t.Fatalf("bound employee must stay trusted as its account: %+v", v)
+	}
+}

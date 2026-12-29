@@ -175,7 +175,8 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 			return nil
 		}
 		page := parsePageQueryDefault(r, devicePageSize)
-		items, selected, total, err := api.db.DeviceCandidates(ctx, d, q, page.Page, page.PageSize)
+		accountsOnly := user.Role != auth.AdminRole
+		items, selected, total, err := api.db.DeviceCandidates(ctx, d, q, page.Page, page.PageSize, accountsOnly)
 		if err != nil {
 			return err
 		}
@@ -226,6 +227,10 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		policy, ok := readDevicePolicy(w, r)
 		if !ok {
 			return store.ErrDevicePolicy
+		}
+		if user.Role != auth.AdminRole {
+			// Device owners cannot change the employees they cannot see.
+			policy.TrustedEmployeeIDs = d.Policy.TrustedEmployeeIDs
 		}
 		if err := api.db.SaveDevicePolicy(ctx, id, policy); err != nil {
 			return err

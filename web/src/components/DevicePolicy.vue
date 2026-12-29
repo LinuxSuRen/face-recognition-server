@@ -26,11 +26,16 @@ async function save() {
     error.value = '外貌相似度阈值需大于 0 且不超过 1'
     return
   }
-  const ids = trusted.value.map(user => user.id)
+  const trustedUserIDs = trusted.value.filter(user => user.kind !== 'employee').map(user => user.id)
+  const trustedEmployeeIDs = trusted.value.filter(user => user.kind === 'employee').map(user => user.id)
   saving.value = true
   error.value = ''
   try {
-    await devicesApi.savePolicy(props.device.id, {...draft.value, trusted_user_ids: ids}, controller.signal)
+    await devicesApi.savePolicy(props.device.id, {
+      ...draft.value,
+      trusted_user_ids: trustedUserIDs,
+      trusted_employee_ids: trustedEmployeeIDs,
+    }, controller.signal)
     if (!controller.signal.aborted) emit('saved')
   } catch (e) {
     error.value = e.message
@@ -78,7 +83,7 @@ async function save() {
       <label class="check"><input type="checkbox" v-model="draft.wake_on_trusted" /> 自动锁屏后，信任的人返回时点亮屏幕</label>
       <span class="muted">需要设备允许点亮屏幕。点亮不会解锁。</span>
       <h4>信任的人</h4>
-      <p class="muted">默认信任设备所有者 {{ device.owner_name }}，还可选择最多 32 人。请对方在「我的人脸」录入人脸。信任不会授予设备管理权限。</p>
+      <p class="muted">默认信任设备所有者 {{ device.owner_name }}，还可选择最多 32 人。账号需在「我的人脸」录入人脸；管理员还可从员工（人脸库）中选取。信任不会授予设备管理权限。</p>
       <TrustedUsers v-model="trusted" :device="device" />
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
