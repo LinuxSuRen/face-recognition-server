@@ -46,6 +46,9 @@ type FaceInfo struct {
 	Status string `json:"status"`
 	// Name is the enrolled person for known faces.
 	Name string `json:"name,omitempty"`
+	// EmployeeID identifies the enrolled person for known faces; it keys the
+	// body-appearance gallery. 0 for unknown or unusable faces.
+	EmployeeID int64 `json:"employee_id,omitempty"`
 	// Similarity is the best enrolled match.
 	Similarity float64 `json:"similarity"`
 	// EyeOpenProbability is the classifier's open-eye confidence (0 when the

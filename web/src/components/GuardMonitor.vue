@@ -45,7 +45,7 @@ const placeholder = computed(() => {
 const timeline = computed(() => [...(props.status.timeline || [])].reverse())
 
 function faceName(face) {
-  if (props.fleet) return face.status === 'known' ? '已信任' : '未信任'
+  if (props.fleet) return face.name || (face.status === 'known' ? '已信任' : '未信任')
   if (face.status === 'known') return face.name || '受信人'
   if (face.status === 'eyes_closed') return `${face.name || '受信人'} · 闭眼`
   return face.status === 'unusable' ? '质量不足' : '未授信'
@@ -68,8 +68,9 @@ const detections = computed(() => {
   const bodies = s.persons.map((person, index) => {
     const matched = s.matched_person === index
     const score = s.reid_scores?.[index]
+    const name = person.Name || (matched ? s.trusted_name : '') || `人体 ${index + 1}`
     return {
-      type: 'body', name: `人体 ${index + 1}`, label: `ReID ${formatScore(score)}`,
+      type: 'body', name, label: `ReID ${formatScore(score)}`,
       detail: `检测 ${formatScore(person.Score)}${matched ? ' · 会话关联' : ''}`,
       tone: matched ? (s.trusted_present ? 'trusted' : 'pending') : 'neutral',
       style: position(person.BBoxXYXY),

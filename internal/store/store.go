@@ -275,6 +275,16 @@ CREATE TABLE IF NOT EXISTS stranger_tracks (
 );
 CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
     ON stranger_tracks(promoted_employee_id);
+CREATE TABLE IF NOT EXISTS person_appearances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'guard',
+    subject_id INTEGER NOT NULL,
+    embedding BLOB NOT NULL,
+    embedding_dim INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_person_appearances_subject_id
+    ON person_appearances(subject_id);
 `)
 	if err != nil {
 		// Open adds the database path; keeping this bare avoids duplication.
@@ -288,6 +298,7 @@ CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
 		{"device_events", "reason", "TEXT NOT NULL DEFAULT ''"},
 		{"device_events", "elapsed_ms", "INTEGER NOT NULL DEFAULT 0"},
 		{"device_events", "lock_after_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"person_appearances", "scope", "TEXT NOT NULL DEFAULT 'guard'"},
 	} {
 		if err := ensureColumn(tx, c.table, c.column, c.definition); err != nil {
 			return err
@@ -628,6 +639,36 @@ func (s *Store) ListMatchTemplates(ctx context.Context) ([]MatchTemplate, error)
 		FROM face_templates t
 		JOIN employees e ON e.id = t.employee_id
 		WHERE e.enabled = 1 AND t.embedding_dim > 0
+		ORDER BY t.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var templates []MatchTemplate
+	for rows.Next() {
+		var item MatchTemplate
+		var blob []byte
+		if err := rows.Scan(&item.TemplateID, &item.EmployeeID, &blob,
+			&item.ModelVersion, &item.EmployeeNo, &item.Name); err != nil {
+			return nil, err
+		}
+		item.Embedding = decodeFloat32(blob)
+		templates = append(templates, item)
+	}
+	return templates, rows.Err()
+}
+
+// ListUnboundEmployeeTemplates loads face templates of enabled employees who
+// are not bound to any platform account. A bound employee already matches as
+// its account through AllUserFaces, so including it again would double-count
+// the same face across two identity namespaces.
+func (s *Store) ListUnboundEmployeeTemplates(ctx context.Context) ([]MatchTemplate, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.employee_id, t.embedding, t.model_version, e.employee_no, e.name
+		FROM face_templates t
+		JOIN employees e ON e.id = t.employee_id
+		WHERE e.enabled = 1 AND e.auto_enrolled = 0 AND t.embedding_dim > 0
+		  AND NOT EXISTS (SELECT 1 FROM account_employees b WHERE b.employee_id = e.id)
 		ORDER BY t.id`)
 	if err != nil {
 		return nil, err

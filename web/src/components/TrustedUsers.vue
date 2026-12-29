@@ -4,7 +4,8 @@ import {devicesApi} from '../api'
 
 const props = defineProps({device: {type: Object, required: true}})
 const selected = defineModel()
-const ids = computed(() => new Set(selected.value?.map(user => user.id)))
+const key = user => `${user.kind || 'account'}:${user.id}`
+const ids = computed(() => new Set(selected.value?.map(key)))
 const query = ref('')
 const picker = ref(null)
 const expanded = ref(false)
@@ -17,11 +18,13 @@ const error = ref('')
 let request, debounce
 
 function label(user) {
-  if (!user.username || user.username === user.display_name) return user.display_name || user.username || '账号不可用'
-  return user.display_name ? `${user.display_name} · ${user.username}` : user.username
+  let text
+  if (!user.username || user.username === user.display_name) text = user.display_name || user.username || '账号不可用'
+  else text = user.display_name ? `${user.display_name} · ${user.username}` : user.username
+  return user.kind === 'employee' ? `${text} · 员工` : text
 }
 function toggle(user) {
-  if (ids.value.has(user.id)) selected.value = selected.value.filter(item => item.id !== user.id)
+  if (ids.value.has(key(user))) selected.value = selected.value.filter(item => key(item) !== key(user))
   else if (ids.value.size < 32) selected.value = [...selected.value, user]
 }
 function search(target = 1, delay = 0) {
@@ -67,7 +70,7 @@ onUnmounted(() => {
 <template>
   <div ref="picker" class="picker" @keydown.esc.stop.prevent="expanded = false">
     <div v-if="selected?.length" class="selected-users">
-      <button v-for="user in selected" :key="user.id" type="button" :aria-label="`移除 ${label(user)}`" @click="toggle(user)">{{ label(user) }} ×</button>
+      <button v-for="user in selected" :key="key(user)" type="button" :aria-label="`移除 ${label(user)}`" @click="toggle(user)">{{ label(user) }} ×</button>
     </div>
     <input v-model="query" type="search" aria-label="信任的人" placeholder="搜索姓名或用户名" autocomplete="off"
       :aria-expanded="expanded" aria-controls="trusted-options" @focus="expanded = true" @click="expanded = true"
@@ -78,8 +81,8 @@ onUnmounted(() => {
       <div v-else-if="!results.length" class="muted">没有符合条件的用户</div>
       <template v-else>
         <div class="options">
-          <label v-for="user in results" :key="user.id">
-            <input type="checkbox" :checked="ids.has(user.id)" :disabled="ids.size >= 32 && !ids.has(user.id)" @change="toggle(user)" />
+          <label v-for="user in results" :key="key(user)">
+            <input type="checkbox" :checked="ids.has(key(user))" :disabled="ids.size >= 32 && !ids.has(key(user))" @change="toggle(user)" />
             {{ label(user) }}
           </label>
         </div>

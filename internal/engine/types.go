@@ -114,6 +114,10 @@ type PersonBox struct {
 	BBoxXYXY [4]float32
 	// Score is the detector confidence.
 	Score float32
+	// Name is the enrolled person assigned to this body by appearance
+	// matching; empty until the guard labels it. The engine never sets it.
+	// The JSON key stays PascalCase to match the other fields of this struct.
+	Name string `json:"Name,omitempty"`
 }
 
 // PersonDetectorProvider is implemented by engines that can detect a whole

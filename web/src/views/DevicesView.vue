@@ -92,7 +92,7 @@ onUnmounted(() => {
 })
 
 async function open(device, view = 'policy') {
-  if (!device.mine && view !== 'policy') return
+  if (!device.mine && view !== 'policy' && !(admin.value && view === 'monitor')) return
   selected.value = device
   panel.value = view
   notice.value = ''
@@ -165,7 +165,7 @@ async function run(device, action) {
       </details>
       <p v-if="enabled === false" class="muted">多设备守护尚未启用。<template v-if="admin">请在「设备服务设置」中填写设备服务地址并开启，保存后立即生效。</template><template v-else>请联系管理员开启设备服务。</template></p>
       <template v-else-if="enabled">
-      <p class="muted">请先在 <router-link to="/me">我的人脸</router-link> 录入人脸，再启用守护。点亮屏幕不会解锁。<span v-if="admin">其他用户的设备仅支持修改策略和吊销。</span></p>
+      <p class="muted">请先在 <router-link to="/me">我的人脸</router-link> 录入人脸，再启用守护。点亮屏幕不会解锁。<span v-if="admin">管理员可查看其他设备的分析画面，并修改策略和吊销。</span></p>
       <DeviceRegistration v-if="registering" />
       <p v-if="!devices.length && !error" class="empty">暂无设备，点击「添加设备」查看注册步骤。</p>
       <article v-for="device in devices" :key="device.id">
@@ -185,8 +185,8 @@ async function run(device, action) {
         </div>
         <div class="row controls">
           <button :disabled="busy" @click="open(device)">守护策略</button>
+          <button v-if="device.mine || admin" :disabled="busy" @click="open(device, 'monitor')">分析画面</button>
           <template v-if="device.mine">
-            <button :disabled="busy" @click="open(device, 'monitor')">分析画面</button>
             <button :disabled="busy" @click="open(device, 'history')">事件记录</button>
             <button :disabled="busy || !device.status.online || !device.status.capabilities?.includes('lock')" @click="run(device, 'lock')">立即锁屏</button>
             <button :disabled="busy || !device.status.online || !device.status.capabilities?.includes('wake')" @click="run(device, 'wake')">点亮屏幕</button>
@@ -208,7 +208,7 @@ async function run(device, action) {
           <button class="tools" @click="modal.close()">关闭</button>
         </header>
         <DevicePolicy v-if="panel === 'policy'" :device="selected" @cancel="modal.close()" @saved="notice = '守护策略已保存'; modal.close()" />
-        <template v-else-if="panel === 'monitor' && selected.mine">
+        <template v-else-if="panel === 'monitor' && (selected.mine || admin)">
           <DeviceMonitor v-if="visible" :device="selected" />
         </template>
         <template v-else-if="selected.mine">

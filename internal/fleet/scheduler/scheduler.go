@@ -28,8 +28,11 @@ type Scheduler struct {
 	threshold float64
 	person    engine.PersonDetectorProvider
 	reid      engine.PersonReidProvider
-	notify    chan struct{}
-	wg        sync.WaitGroup
+	// labeler learns whole-body appearance galleries and labels bodies with
+	// names for the fleet identity scope. Shared across devices.
+	labeler *guard.BodyLabeler
+	notify  chan struct{}
+	wg      sync.WaitGroup
 
 	// Protects the queue and all mutable guard state. Never held for I/O,
 	// image decoding, inference or command delivery.
@@ -59,7 +62,8 @@ type Guard struct {
 
 func New(ctx context.Context, db *store.Store, model engine.Engine, threshold float64) *Scheduler {
 	s := &Scheduler{ctx: ctx, db: db, model: model, threshold: threshold,
-		active: make(map[int64]*Guard), notify: make(chan struct{}, 1)}
+		labeler: guard.NewBodyLabeler("fleet"),
+		active:  make(map[int64]*Guard), notify: make(chan struct{}, 1)}
 	if provider, ok := model.(engine.PersonDetectorProvider); ok {
 		s.person = provider
 	}

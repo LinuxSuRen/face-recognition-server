@@ -15,16 +15,19 @@ var (
 	ErrDevicePolicy   = errors.New("invalid device policy")
 )
 
-// DevicePolicy stores only additional trusted accounts. The owner is implicit.
+// DevicePolicy stores only additional trusted accounts and employees. The
+// owner is implicit. TrustedUserIDs are platform accounts; TrustedEmployeeIDs
+// are face-library employees and may only be set by an administrator.
 type DevicePolicy struct {
-	Enabled          bool    `json:"enabled"`
-	CameraID         string  `json:"camera_id"`
-	Trigger          string  `json:"trigger"`
-	LockAfterSeconds int     `json:"lock_after_seconds"`
-	CooldownSeconds  int     `json:"cooldown_seconds"`
-	FPS              int     `json:"fps"`
-	WakeOnTrusted    bool    `json:"wake_on_trusted"`
-	TrustedUserIDs   []int64 `json:"trusted_user_ids"`
+	Enabled            bool    `json:"enabled"`
+	CameraID           string  `json:"camera_id"`
+	Trigger            string  `json:"trigger"`
+	LockAfterSeconds   int     `json:"lock_after_seconds"`
+	CooldownSeconds    int     `json:"cooldown_seconds"`
+	FPS                int     `json:"fps"`
+	WakeOnTrusted      bool    `json:"wake_on_trusted"`
+	TrustedUserIDs     []int64 `json:"trusted_user_ids"`
+	TrustedEmployeeIDs []int64 `json:"trusted_employee_ids"`
 	// The three fields below default to an enabled in-frame session
 	// (person detection, ReID and similarity 0.5) when a stored policy
 	// predates them. Pointers keep an explicit false distinguishable.
@@ -70,6 +73,9 @@ type DeviceCandidate struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
+	// Kind is "account" for a platform account or "employee" for a
+	// face-library employee, so the UI can split the selection on save.
+	Kind string `json:"kind"`
 }
 
 // DeviceDecision records the lock rule and timing, never the observed faces.
@@ -207,22 +213,40 @@ func (s *Store) ListDevices(ctx context.Context, ownerID int64) ([]Device, error
 	return devices, rows.Err()
 }
 
-// DeviceCandidates returns one search page and the entire selection in policy order.
-func (s *Store) DeviceCandidates(ctx context.Context, d Device, q string, page, pageSize int) (data, selected []DeviceCandidate, total int, err error) {
+// DeviceCandidates returns one search page and the entire selection in policy
+// order. accountsOnly restricts the search to platform accounts (device
+// owners); administrators additionally include face-library employees.
+func (s *Store) DeviceCandidates(ctx context.Context, d Device, q string, page, pageSize int, accountsOnly bool) (data, selected []DeviceCandidate, total int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	defer tx.Rollback()
-	const filter = ` FROM users WHERE enabled=1 AND id<>?1 AND
-		(?2='' OR instr(lower(username),lower(?2))>0 OR instr(lower(display_name),lower(?2))>0)`
 	q = strings.TrimSpace(q)
-	if err := tx.QueryRowContext(ctx, `SELECT count(*)`+filter, d.OwnerID, q).Scan(&total); err != nil {
+	// One numbered owner arg (?1) for the account branch; the employee branch
+	// takes none. The search predicate binds q at ?2 and ?3.
+	source := `(
+		SELECT 'account' AS kind, u.id AS id, u.username AS username,
+		       COALESCE(u.display_name,'') AS display_name
+		FROM users u WHERE u.enabled=1 AND u.id<>?1`
+	if !accountsOnly {
+		source += `
+		UNION ALL
+		SELECT 'employee' AS kind, e.id AS id, e.employee_no AS username,
+		       e.name AS display_name
+		FROM employees e
+		WHERE e.enabled=1 AND e.auto_enrolled=0 AND EXISTS (
+			SELECT 1 FROM face_templates t WHERE t.employee_id=e.id AND t.embedding_dim>0)
+		  AND NOT EXISTS (SELECT 1 FROM account_employees b WHERE b.employee_id=e.id)`
+	}
+	source += `)`
+	filter := ` WHERE (?2='' OR instr(lower(username),lower(?2))>0 OR instr(lower(display_name),lower(?2))>0)`
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+source+filter, d.OwnerID, q).Scan(&total); err != nil {
 		return nil, nil, 0, err
 	}
 	data = []DeviceCandidate{}
 	if page > 0 && pageSize > 0 && total > 0 && page-1 <= (total-1)/pageSize {
-		data, err = queryDeviceCandidates(ctx, tx, `SELECT id, username, coalesce(display_name,'')`+filter+`
+		data, err = queryDeviceCandidates(ctx, tx, `SELECT id, username, display_name, kind FROM `+source+filter+`
 			ORDER BY username COLLATE NOCASE, id LIMIT ? OFFSET ?`, d.OwnerID, q, pageSize, (page-1)*pageSize)
 		if err != nil {
 			return nil, nil, 0, err
@@ -234,14 +258,28 @@ func (s *Store) DeviceCandidates(ctx context.Context, d Device, q string, page, 
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		// A disabled or deleted account remains removable without exposing its names.
-		selected, err = queryDeviceCandidates(ctx, tx, `
-			SELECT j.value, coalesce(u.username,''), coalesce(u.display_name,'')
+		accounts, err := queryDeviceCandidates(ctx, tx, `
+			SELECT j.value, coalesce(u.username,''), coalesce(u.display_name,''), 'account'
 			FROM json_each(?) j LEFT JOIN users u ON u.id=j.value AND u.enabled=1
 			ORDER BY j.key`, string(ids))
 		if err != nil {
 			return nil, nil, 0, err
 		}
+		selected = append(selected, accounts...)
+	}
+	if len(d.Policy.TrustedEmployeeIDs) > 0 {
+		ids, err := json.Marshal(d.Policy.TrustedEmployeeIDs)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		employees, err := queryDeviceCandidates(ctx, tx, `
+			SELECT j.value, coalesce(e.employee_no,''), coalesce(e.name,''), 'employee'
+			FROM json_each(?) j LEFT JOIN employees e ON e.id=j.value AND e.enabled=1
+			ORDER BY j.key`, string(ids))
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		selected = append(selected, employees...)
 	}
 	return data, selected, total, tx.Commit()
 }
@@ -255,12 +293,44 @@ func queryDeviceCandidates(ctx context.Context, tx *sql.Tx, query string, args .
 	out := []DeviceCandidate{}
 	for rows.Next() {
 		var c DeviceCandidate
-		if err := rows.Scan(&c.ID, &c.Username, &c.DisplayName); err != nil {
+		if err := rows.Scan(&c.ID, &c.Username, &c.DisplayName, &c.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// UserDisplayNames resolves id → display name for the given accounts, so the
+// fleet analysis can show an administrator concrete names without carrying a
+// full directory membership.
+func (s *Store) UserDisplayNames(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := map[int64]string{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	args := make([]any, 0, len(ids))
+	placeholders := make([]string, 0, len(ids))
+	for _, id := range ids {
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, COALESCE(NULLIF(display_name,''), username) FROM users
+		WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		result[id] = name
+	}
+	return result, rows.Err()
 }
 
 // SaveDevicePolicy replaces the complete policy, checking trust in the same
@@ -274,12 +344,15 @@ func (s *Store) SaveDevicePolicy(ctx context.Context, id int64, p DevicePolicy) 
 	if (p.Enabled && strings.TrimSpace(p.CameraID) == "") ||
 		p.LockAfterSeconds < 1 || p.LockAfterSeconds > 60 ||
 		p.CooldownSeconds < 5 || p.CooldownSeconds > 3600 ||
-		p.FPS < 1 || p.FPS > 5 || len(p.TrustedUserIDs) > 32 ||
+		p.FPS < 1 || p.FPS > 5 || len(p.TrustedUserIDs)+len(p.TrustedEmployeeIDs) > 32 ||
 		(p.ReidThreshold != nil && (*p.ReidThreshold <= 0 || *p.ReidThreshold > 1)) {
 		return ErrDevicePolicy
 	}
 	if p.TrustedUserIDs == nil {
 		p.TrustedUserIDs = []int64{}
+	}
+	if p.TrustedEmployeeIDs == nil {
+		p.TrustedEmployeeIDs = []int64{}
 	}
 	policy, err := json.Marshal(p)
 	if err != nil {
@@ -308,6 +381,21 @@ func (s *Store) SaveDevicePolicy(ctx context.Context, id int64, p DevicePolicy) 
 		return err
 	}
 	if count != 1+len(p.TrustedUserIDs) {
+		return ErrDevicePolicy
+	}
+	// Employees must still exist, be enabled, be unbound and carry templates.
+	var empCount int
+	err = tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM employees e
+		WHERE e.enabled=1 AND e.auto_enrolled=0 AND
+		      e.id IN (SELECT value FROM json_each(?, '$.trusted_employee_ids')) AND
+		      EXISTS (SELECT 1 FROM face_templates t WHERE t.employee_id=e.id AND t.embedding_dim>0) AND
+		      NOT EXISTS (SELECT 1 FROM account_employees b WHERE b.employee_id=e.id)`,
+		string(policy)).Scan(&empCount)
+	if err != nil {
+		return err
+	}
+	if empCount != len(p.TrustedEmployeeIDs) {
 		return ErrDevicePolicy
 	}
 	return commitDeviceEvent(ctx, tx, id, "policy", DeviceDecision{})

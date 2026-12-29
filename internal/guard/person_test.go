@@ -214,22 +214,22 @@ func TestSessionOnlyComparesAgainstHistory(t *testing.T) {
 	now := time.Now()
 	r := &personTestReid{emb: reidA}
 	a, _ := newPersonAnalyzer(t, nil, []engine.PersonBox{sessionBody}, r, func() time.Time { return now })
-	if v := a.recognizeOnce(t); !v.SessionMode || v.SessionActive || v.TrustedPresent || v.ReidReason != "no_session" || r.calls != 0 {
+	if v := a.recognizeOnce(t); !v.SessionMode || v.SessionActive || v.TrustedPresent || v.ReidReason != "no_session" || r.calls != 1 {
 		t.Fatalf("cold start: %+v", v)
 	}
 	a.engine = &personTestEngine{embedding: reidA}
 	first := a.recognizeOnce(t)
-	if first.ReidSimilarity != nil || first.ReidReason != "face_seed" || first.GallerySize != 1 || r.calls != 1 {
+	if first.ReidSimilarity != nil || first.ReidReason != "face_seed" || first.GallerySize != 1 || r.calls != 3 {
 		t.Fatalf("self-comparison or redundant inference: %+v", first)
 	}
 	now = now.Add(time.Minute)
 	r.set(reidB)
-	if v := a.recognizeOnce(t); v.ReidReason != "face_update" || v.ReidSimilarity == nil || *v.ReidSimilarity != 0 || v.GallerySize != 2 || v.SessionSince != first.SessionSince || r.calls != 2 {
+	if v := a.recognizeOnce(t); v.ReidReason != "face_update" || v.ReidSimilarity == nil || *v.ReidSimilarity != 0 || v.GallerySize != 2 || v.SessionSince != first.SessionSince || r.calls != 5 {
 		t.Fatalf("not compared to previous sample: %+v", v)
 	}
 	a.engine = &personTestEngine{}
 	r.set(reidA)
-	if v := a.recognizeOnce(t); !v.TrustedPresent || v.GallerySize != 2 || r.calls != 3 {
+	if v := a.recognizeOnce(t); !v.TrustedPresent || v.GallerySize != 2 || r.calls != 7 {
 		t.Fatalf("old sample lost: %+v", v)
 	}
 }
@@ -266,7 +266,7 @@ func TestSessionRejectsAmbiguousSeedAndHandlesBystander(t *testing.T) {
 	other := engine.PersonBox{BBoxXYXY: [4]float32{195, 10, 235, 300}}
 	r := &personTestReid{byBox: map[float32][]float32{50: reidA, 195: reidB}}
 	a, _ := newPersonAnalyzer(t, reidA, []engine.PersonBox{sessionBody, sessionBody}, r, time.Now)
-	if v := a.recognizeOnce(t); !v.SessionActive || !v.TrustedPresent || v.GallerySize != 0 || v.ReidReason != "face_only" || v.MatchedPerson != nil || r.calls != 0 {
+	if v := a.recognizeOnce(t); !v.SessionActive || !v.TrustedPresent || v.GallerySize != 0 || v.ReidReason != "face_only" || v.MatchedPerson != nil || r.calls != 2 {
 		t.Fatalf("ambiguous crop learned: %+v", v)
 	}
 	a.personProvider = personTestProvider{boxes: []engine.PersonBox{sessionBody}}
@@ -274,7 +274,7 @@ func TestSessionRejectsAmbiguousSeedAndHandlesBystander(t *testing.T) {
 	a.personProvider = personTestProvider{boxes: []engine.PersonBox{other, sessionBody}}
 	a.engine = &personTestEngine{embedding: reidB}
 	v := a.recognizeOnce(t)
-	if !v.TrustedPresent || v.Unknown != 1 || v.MatchedPerson == nil || *v.MatchedPerson != 1 || len(v.ReidScores) != 2 || *v.ReidScores[0] != 0 || *v.ReidScores[1] != 1 || r.calls != 3 {
+	if !v.TrustedPresent || v.Unknown != 1 || v.MatchedPerson == nil || *v.MatchedPerson != 1 || len(v.ReidScores) != 2 || *v.ReidScores[0] != 0 || *v.ReidScores[1] != 1 || r.calls != 8 {
 		t.Fatalf("bystander affected owner: %+v", v)
 	}
 }
