@@ -88,7 +88,7 @@ func TestRegionNotUsedAfterStrangerOrResolutionChange(t *testing.T) {
 			img = engine.NewImage(240, 320)
 		}
 		v, err := a.analyze(context.Background(), img)
-		if err != nil || v.TrustedPresent || v.RegionBox != nil || r.calls != 1 || a.session.region != nil {
+		if err != nil || v.TrustedPresent || v.RegionBox != nil || r.calls != 2 || a.session.region != nil {
 			t.Fatal(v, err)
 		}
 	}

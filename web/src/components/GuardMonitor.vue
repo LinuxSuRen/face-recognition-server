@@ -68,8 +68,9 @@ const detections = computed(() => {
   const bodies = s.persons.map((person, index) => {
     const matched = s.matched_person === index
     const score = s.reid_scores?.[index]
+    const name = person.Name || (matched ? s.trusted_name : '') || `人体 ${index + 1}`
     return {
-      type: 'body', name: `人体 ${index + 1}`, label: `ReID ${formatScore(score)}`,
+      type: 'body', name, label: `ReID ${formatScore(score)}`,
       detail: `检测 ${formatScore(person.Score)}${matched ? ' · 会话关联' : ''}`,
       tone: matched ? (s.trusted_present ? 'trusted' : 'pending') : 'neutral',
       style: position(person.BBoxXYXY),

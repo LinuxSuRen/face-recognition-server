@@ -61,6 +61,10 @@ type FaceAnalyzer struct {
 	frameMu sync.Mutex
 	epoch   uint64
 	session ReidSession
+	// galleries holds one learned whole-body appearance gallery per enrolled
+	// person, used to label bodies with names. It survives run resets and is
+	// backed by the store.
+	galleries personGalleries
 }
 
 func (a *FaceAnalyzer) resetFrameState() {
@@ -197,6 +201,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 		result := recognizer.Match(face.Embedding, index, a.thresholds)
 		if result.Status == "known" && result.Similarity >= a.thresholds.Known {
 			matchedTrusted = true
+			info.EmployeeID = result.EmployeeID
 			info.EyeOpenProbability = face.EyeOpenProbability
 			closed := face.EyesOpen != nil && !*face.EyesOpen
 			confirmed := eyesPolicy && a.eyesClosedConfirmed(closed, face.EyesOpen != nil,
@@ -228,6 +233,7 @@ func (a *FaceAnalyzer) analyze(ctx context.Context, img *engine.Image) (Verdict,
 	}
 
 	a.updateSession(&verdict, img, now, settings, index, identity, identityIndex, matchedTrusted, detectorIssue)
+	a.labelPersons(ctx, &verdict, img, index, settings)
 	if !matchedTrusted {
 		// no trusted face in this frame: a returning face starts with a clean
 		// eye-state window instead of inheriting an old closed streak

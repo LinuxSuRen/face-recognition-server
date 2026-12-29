@@ -275,6 +275,15 @@ CREATE TABLE IF NOT EXISTS stranger_tracks (
 );
 CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
     ON stranger_tracks(promoted_employee_id);
+CREATE TABLE IF NOT EXISTS person_appearances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_id INTEGER NOT NULL,
+    embedding BLOB NOT NULL,
+    embedding_dim INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_person_appearances_subject_id
+    ON person_appearances(subject_id);
 `)
 	if err != nil {
 		// Open adds the database path; keeping this bare avoids duplication.

@@ -319,6 +319,11 @@ How a lock happens:
   low scores from uncertain evidence; neither extends the deadline. Review the
   last minute of scores and recent transitions to tune your camera. Similar
   clothing and occlusion can cause mistakes. This feature never unlocks the OS;
+- 分析画面会把已识别的人体标注成姓名而不是「人体 1 / 人体 2」：每当看到受信人脸
+  及其对应的身体，该身体的 ReID 外观样本会按人归档到数据库（每人最多保留 24 份），
+  之后即使脸转过去、甚至在服务重启后，也能靠身体外观把人体对应到具体的人。
+  只有授信名单里的人才会有名字，陌生人的人体仍显示为「人体 N」；这个标注仅用于
+  展示，绝不改变锁屏判定；
 - when 闭眼时视为不在场 is enabled, a trusted face with closed eyes no longer
   counts as "a trusted person is present": combined with the
   「画面中没有授信的人」 trigger the screen locks after the configured delay,
@@ -357,7 +362,7 @@ stored in the database, so they survive restarts:
 | 在场超时倍数 | `2` | multiply the absence delay while somebody is still present (`guard_present_multiplier`, 1-10; 1 disables the extension) |
 | 授信宽限期 | `10` s | keep the screen unlocked this long after the last trusted face (`guard_trusted_grace_seconds`, 0-120; 0 disables the grace) |
 | 人体检测 | on | locate bodies with YOLOX (`guard_person_detection`) |
-| 外貌一致性 | on | use face-confirmed ReID samples in `no_known_face` mode (`guard_person_reid`) |
+| 外貌一致性 | on | use face-confirmed ReID samples in `no_known_face` mode (`guard_person_reid`); also powers naming detected bodies after the enrolled person |
 | 外貌相似度阈值 | `0.5` | minimum cosine similarity for a body match (`guard_reid_threshold`, above 0 and at most 1) |
 | 键鼠空闲门控 | 60 | only apply the eyes policy after this many idle seconds (`guard_eyes_idle_seconds`); 0 = always. Active typing/scrolling never locks on a noisy eye frame |
 | 闭眼确认时长 | 8 | how long the eyes must stay consistently closed before the face counts as absent (`guard_eyes_confirm_seconds`) |
