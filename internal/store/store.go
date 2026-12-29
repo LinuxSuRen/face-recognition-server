@@ -285,8 +285,6 @@ CREATE TABLE IF NOT EXISTS person_appearances (
 );
 CREATE INDEX IF NOT EXISTS idx_person_appearances_subject_id
     ON person_appearances(subject_id);
-CREATE INDEX IF NOT EXISTS idx_person_appearances_scope_subject
-    ON person_appearances(scope, subject_id);
 `)
 	if err != nil {
 		// Open adds the database path; keeping this bare avoids duplication.

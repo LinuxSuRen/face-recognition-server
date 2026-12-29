@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"math"
+	"path/filepath"
 	"testing"
 )
 
@@ -79,5 +80,31 @@ func TestPersonAppearancePrunesToNewest(t *testing.T) {
 	// kept sample is the one written at index 5.
 	if samples[1][0][5] != 1 {
 		t.Fatalf("oldest samples must be evicted, first kept = %+v", samples[1][0])
+	}
+}
+
+func TestPersonAppearanceScopeColumnMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// simulate a database created before the scope column existed
+	if _, err := s.db.Exec(`ALTER TABLE person_appearances DROP COLUMN scope`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("migrating legacy schema: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.AddPersonAppearance(ctx, "guard", 1, []float32{1, 0}); err != nil {
+		t.Fatalf("add after migration: %v", err)
+	}
+	if samples, err := reopened.ListPersonAppearances(ctx, "guard"); err != nil || len(samples) != 1 || len(samples[1]) != 1 {
+		t.Fatalf("list after migration: %+v %v", samples, err)
 	}
 }
