@@ -49,6 +49,10 @@ type Detection struct {
 	Status     string     `json:"status"`
 	Box        [4]float32 `json:"bbox_xyxy"`
 	Similarity *float64   `json:"similarity,omitempty"`
+	// Name is the matched person's name. It is populated for the admin view
+	// only; the API strips it for device owners. Never serialized for owners.
+	Name     string `json:"name,omitempty"`
+	identity int64  // internal: account id (positive) or employee id (negative)
 }
 
 type preview struct {

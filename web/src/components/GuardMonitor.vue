@@ -45,7 +45,7 @@ const placeholder = computed(() => {
 const timeline = computed(() => [...(props.status.timeline || [])].reverse())
 
 function faceName(face) {
-  if (props.fleet) return face.status === 'known' ? '已信任' : '未信任'
+  if (props.fleet) return face.name || (face.status === 'known' ? '已信任' : '未信任')
   if (face.status === 'known') return face.name || '受信人'
   if (face.status === 'eyes_closed') return `${face.name || '受信人'} · 闭眼`
   return face.status === 'unusable' ? '质量不足' : '未授信'

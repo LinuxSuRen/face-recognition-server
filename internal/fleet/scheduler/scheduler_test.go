@@ -703,3 +703,29 @@ func TestTrustIncludesUnboundEmployees(t *testing.T) {
 		t.Fatalf("bound employee must stay trusted as its account: %+v", v)
 	}
 }
+
+func TestFleetAnalysisLabelsNamesForTrustedPeople(t *testing.T) {
+	ctx := t.Context()
+	query := []float32{1, 0}
+	body := []engine.PersonBox{{BBoxXYXY: [4]float32{50, 10, 200, 300}}}
+	m := &reidModel{face: true, query: query, persons: body, appearance: []float32{1, 0}}
+	s, d := setupEngine(t, m)
+	e, err := s.db.CreateEmployee(ctx, "E001", "张三", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.AddTemplate(ctx, e.ID, store.Enrollment{Embedding: query, ModelVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	d.Policy.TrustedEmployeeIDs = []int64{e.ID}
+	v, err := s.Attach(ctx, d, unexpected).analyze(frame(t, 240), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.faces) != 1 || v.faces[0].Name != "张三" {
+		t.Fatalf("face name: %+v", v.faces)
+	}
+	if len(v.persons) != 1 || v.persons[0].Name != "张三" {
+		t.Fatalf("body name: %+v", v.persons)
+	}
+}

@@ -301,6 +301,38 @@ func queryDeviceCandidates(ctx context.Context, tx *sql.Tx, query string, args .
 	return out, rows.Err()
 }
 
+// UserDisplayNames resolves id → display name for the given accounts, so the
+// fleet analysis can show an administrator concrete names without carrying a
+// full directory membership.
+func (s *Store) UserDisplayNames(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := map[int64]string{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	args := make([]any, 0, len(ids))
+	placeholders := make([]string, 0, len(ids))
+	for _, id := range ids {
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, COALESCE(NULLIF(display_name,''), username) FROM users
+		WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		result[id] = name
+	}
+	return result, rows.Err()
+}
+
 // SaveDevicePolicy replaces the complete policy, checking trust in the same
 // transaction as the change so that concurrent revocation cannot be undone.
 func (s *Store) SaveDevicePolicy(ctx context.Context, id int64, p DevicePolicy) error {

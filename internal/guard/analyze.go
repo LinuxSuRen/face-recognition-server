@@ -61,10 +61,10 @@ type FaceAnalyzer struct {
 	frameMu sync.Mutex
 	epoch   uint64
 	session ReidSession
-	// galleries holds one learned whole-body appearance gallery per enrolled
-	// person, used to label bodies with names. It survives run resets and is
-	// backed by the store.
-	galleries personGalleries
+	// labeler learns whole-body appearance galleries and labels bodies with
+	// names. It survives run resets and is backed by the store. Lazily
+	// initialised to the local guard scope on first use.
+	labeler *BodyLabeler
 }
 
 func (a *FaceAnalyzer) resetFrameState() {

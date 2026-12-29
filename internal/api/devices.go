@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/LinuxSuRen/face-recognition-server/internal/auth"
+	"github.com/LinuxSuRen/face-recognition-server/internal/engine"
 	"github.com/LinuxSuRen/face-recognition-server/internal/fleet"
 	"github.com/LinuxSuRen/face-recognition-server/internal/fleet/scheduler"
 	"github.com/LinuxSuRen/face-recognition-server/internal/store"
@@ -162,8 +163,9 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		return err
 	}
 	// Do not reveal whether an inaccessible device exists. Admin management
-	// rights never include viewing another user's events or manual control.
-	adminManagement := user.Role == auth.AdminRole && (op == "policy" || op == "revoke" || op == "candidates")
+	// rights cover policy, revoke, candidates and the live analysis view, but
+	// never another user's event history or manual control.
+	adminManagement := user.Role == auth.AdminRole && (op == "policy" || op == "revoke" || op == "candidates" || op == "analysis" || op == "frame")
 	if (d.OwnerID != user.ID && !adminManagement) || (d.Revoked && op != "events") {
 		return store.ErrDeviceNotFound
 	}
@@ -186,7 +188,11 @@ func (api deviceAPI) run(w http.ResponseWriter, r *http.Request, user *store.Use
 		}{PageResponse{Data: items, Total: total, Page: page.Page, PageSize: page.PageSize}, selected})
 		return nil
 	case "analysis":
-		writeJSON(w, 200, hub.Analysis(id))
+		a := hub.Analysis(id)
+		if user.Role != auth.AdminRole {
+			a = stripDeviceNames(a)
+		}
+		writeJSON(w, 200, a)
 		return nil
 	case "frame":
 		key := r.URL.Query().Get("analysis_id")
@@ -283,6 +289,25 @@ func devicePage[T any](r *http.Request, all []T) (PageResponse, []T) {
 	}
 	start := q.Offset()
 	return page, all[start:min(start+q.PageSize, len(all))]
+}
+
+// stripDeviceNames removes person names from a device analysis so a device
+// owner sees only trust state, never the directory's concrete identities.
+// The slices are copied before clearing so the scheduler's shared preview is
+// left untouched.
+func stripDeviceNames(a scheduler.Analysis) scheduler.Analysis {
+	faces := make([]scheduler.Detection, len(a.Faces))
+	copy(faces, a.Faces)
+	for i := range faces {
+		faces[i].Name = ""
+	}
+	persons := make([]engine.PersonBox, len(a.Persons))
+	copy(persons, a.Persons)
+	for i := range persons {
+		persons[i].Name = ""
+	}
+	a.Faces, a.Persons = faces, persons
+	return a
 }
 
 func deviceError(w http.ResponseWriter, status int, code, detail string) {

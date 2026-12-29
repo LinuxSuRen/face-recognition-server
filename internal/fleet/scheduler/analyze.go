@@ -112,8 +112,26 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 			trustedIDs[-template.EmployeeID] = struct{}{}
 		}
 	}
+	// Resolve display names for the admin view: owner + trusted accounts +
+	// trusted employees. Device owners never receive these names.
+	names := map[int64]string{owner.ID: displayName(owner)}
+	if len(policy.TrustedUserIDs) > 0 {
+		accountNames, err := s.db.UserDisplayNames(g.ctx, policy.TrustedUserIDs)
+		if err != nil {
+			return verdict{}, err
+		}
+		for id, name := range accountNames {
+			names[id] = name
+		}
+	}
+	for _, template := range templates {
+		if slices.Contains(policy.TrustedEmployeeIDs, template.EmployeeID) {
+			names[-template.EmployeeID] = template.Name
+		}
+	}
 	var identity int64
 	trustedFaceIndex := -1
+	var knownFaces []guard.LabelFace
 	for i, face := range faces {
 		det := Detection{Box: face.Face.BBoxXYXY, Status: "unknown"}
 		id, score := identify(face.Embedding, samples, templates, version, s.threshold)
@@ -125,6 +143,9 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 			v.trusted = true
 			det.Status = "known"
 			det.Similarity = &score
+			det.identity = id
+			det.Name = names[id]
+			knownFaces = append(knownFaces, guard.LabelFace{ID: id, BBox: face.Face.BBoxXYXY})
 			// Keep the existing session when several trusted faces are visible.
 			if trustedFaceIndex < 0 || id == g.session.Identity() {
 				identity, trustedFaceIndex = id, i
@@ -134,6 +155,10 @@ func (g *Guard) analyze(data []byte, at time.Time) (verdict, error) {
 			v.stranger = true
 		}
 		v.faces = append(v.faces, det)
+	}
+	// Label bodies with names for the admin view; pure display, never trust.
+	if policy.PersonDetectionEnabled() && policy.PersonReidEnabled() {
+		s.labeler.Label(g.ctx, s.db, s.reid, native, knownFaces, persons, names, policy.EffectiveReidThreshold())
 	}
 	faceBoxes := make([][4]float32, len(v.faces))
 	for i := range v.faces {
@@ -226,4 +251,11 @@ func identify(query []float32, accounts []store.UserFace, employees []store.Matc
 		consider(-t.EmployeeID, dot, a, b)
 	}
 	return id, best
+}
+
+func displayName(u *store.User) string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Username
 }

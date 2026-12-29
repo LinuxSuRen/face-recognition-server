@@ -68,10 +68,10 @@ func TestLabelPersonsDistinguishesMultiplePeople(t *testing.T) {
 func TestPersonGalleriesBestMatchThresholdAndScope(t *testing.T) {
 	var p personGalleries
 	reidC := []float32{0, 0, 1}
-	p.learn(context.Background(), nil, 1, reidA)
-	p.learn(context.Background(), nil, 2, reidB)
+	p.learn(context.Background(), nil, "guard", 1, reidA)
+	p.learn(context.Background(), nil, "guard", 2, reidB)
 	// negative ids are valid platform accounts and must be learned and matched
-	p.learn(context.Background(), nil, -3, reidC)
+	p.learn(context.Background(), nil, "guard", -3, reidC)
 	names := map[int64]string{1: "Alice", 2: "Bob", -3: "Carol"}
 
 	if id, name := p.bestMatch(reidA, names, 0.5); id != 1 || name != "Alice" {
@@ -93,13 +93,13 @@ func TestPersonGalleriesBestMatchThresholdAndScope(t *testing.T) {
 		t.Fatalf("untrusted subject must not be labelled: %d %q", id, name)
 	}
 	// a zero id is never learned
-	p.learn(context.Background(), nil, 0, reidA)
+	p.learn(context.Background(), nil, "guard", 0, reidA)
 	if len(p.byID) != 3 {
 		t.Fatalf("zero id must not create a gallery: %+v", p.byID)
 	}
 	// a near-duplicate sample must not grow the gallery
 	before := len(*p.byID[1])
-	p.learn(context.Background(), nil, 1, reidA)
+	p.learn(context.Background(), nil, "guard", 1, reidA)
 	if len(*p.byID[1]) != before {
 		t.Fatalf("near-duplicate must not grow the gallery")
 	}

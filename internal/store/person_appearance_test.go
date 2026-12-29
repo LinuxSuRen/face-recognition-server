@@ -10,22 +10,22 @@ func TestPersonAppearanceLifecycleAndBounds(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 
-	if err := store.AddPersonAppearance(ctx, 7, []float32{1, 0, 0}); err != nil {
+	if err := store.AddPersonAppearance(ctx, "guard", 7, []float32{1, 0, 0}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	if err := store.AddPersonAppearance(ctx, -3, []float32{0, 1, 0}); err != nil {
+	if err := store.AddPersonAppearance(ctx, "guard", -3, []float32{0, 1, 0}); err != nil {
 		t.Fatalf("add negative subject: %v", err)
 	}
 	// a non-finite embedding must be rejected
-	if err := store.AddPersonAppearance(ctx, 7, []float32{float32(math.NaN())}); err == nil {
+	if err := store.AddPersonAppearance(ctx, "guard", 7, []float32{float32(math.NaN())}); err == nil {
 		t.Fatalf("NaN embedding must be rejected")
 	}
 	// an empty embedding must be rejected
-	if err := store.AddPersonAppearance(ctx, 7, nil); err == nil {
+	if err := store.AddPersonAppearance(ctx, "guard", 7, nil); err == nil {
 		t.Fatalf("empty embedding must be rejected")
 	}
 
-	samples, err := store.ListPersonAppearances(ctx)
+	samples, err := store.ListPersonAppearances(ctx, "guard")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -37,6 +37,25 @@ func TestPersonAppearanceLifecycleAndBounds(t *testing.T) {
 	}
 }
 
+func TestPersonAppearanceScopesAreIsolated(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	if err := store.AddPersonAppearance(ctx, "guard", 1, []float32{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddPersonAppearance(ctx, "fleet", 1, []float32{0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := store.ListPersonAppearances(ctx, "guard")
+	if err != nil || len(guard) != 1 || len(guard[1]) != 1 || guard[1][0][0] != 1 {
+		t.Fatalf("guard scope: %+v %v", guard, err)
+	}
+	fleet, err := store.ListPersonAppearances(ctx, "fleet")
+	if err != nil || len(fleet) != 1 || len(fleet[1]) != 1 || fleet[1][0][1] != 1 {
+		t.Fatalf("fleet scope: %+v %v", fleet, err)
+	}
+}
+
 func TestPersonAppearancePrunesToNewest(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -45,11 +64,11 @@ func TestPersonAppearancePrunesToNewest(t *testing.T) {
 	for i := 0; i < maxPersonAppearancesPerSubject+5; i++ {
 		emb := make([]float32, maxPersonAppearancesPerSubject+5)
 		emb[i] = 1
-		if err := store.AddPersonAppearance(ctx, 1, emb); err != nil {
+		if err := store.AddPersonAppearance(ctx, "guard", 1, emb); err != nil {
 			t.Fatalf("add %d: %v", i, err)
 		}
 	}
-	samples, err := store.ListPersonAppearances(ctx)
+	samples, err := store.ListPersonAppearances(ctx, "guard")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

@@ -277,6 +277,7 @@ CREATE INDEX IF NOT EXISTS idx_stranger_tracks_promoted
     ON stranger_tracks(promoted_employee_id);
 CREATE TABLE IF NOT EXISTS person_appearances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'guard',
     subject_id INTEGER NOT NULL,
     embedding BLOB NOT NULL,
     embedding_dim INTEGER NOT NULL,
@@ -284,6 +285,8 @@ CREATE TABLE IF NOT EXISTS person_appearances (
 );
 CREATE INDEX IF NOT EXISTS idx_person_appearances_subject_id
     ON person_appearances(subject_id);
+CREATE INDEX IF NOT EXISTS idx_person_appearances_scope_subject
+    ON person_appearances(scope, subject_id);
 `)
 	if err != nil {
 		// Open adds the database path; keeping this bare avoids duplication.
@@ -297,6 +300,7 @@ CREATE INDEX IF NOT EXISTS idx_person_appearances_subject_id
 		{"device_events", "reason", "TEXT NOT NULL DEFAULT ''"},
 		{"device_events", "elapsed_ms", "INTEGER NOT NULL DEFAULT 0"},
 		{"device_events", "lock_after_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"person_appearances", "scope", "TEXT NOT NULL DEFAULT 'guard'"},
 	} {
 		if err := ensureColumn(tx, c.table, c.column, c.definition); err != nil {
 			return err
