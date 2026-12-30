@@ -103,8 +103,11 @@ const (
 	// session's recorded appearance and the body in frame to keep trust.
 	SettingReidThreshold = "guard_reid_threshold"
 	SettingWakeOnTrusted = "guard_wake_on_trusted"
-	SettingWakeDelay     = "guard_wake_delay_seconds"
-	SettingWakeCooldown  = "guard_wake_cooldown_seconds"
+	// SettingAutoUnlockOnTrusted requests an agent-side unlock after a live,
+	// identity-matched face and body have stayed together in view.
+	SettingAutoUnlockOnTrusted = "guard_auto_unlock_on_trusted"
+	SettingWakeDelay           = "guard_wake_delay_seconds"
+	SettingWakeCooldown        = "guard_wake_cooldown_seconds"
 )
 
 // Settings are the persisted guard preferences.
@@ -125,6 +128,10 @@ type Settings struct {
 	// WakeOnTrusted turns the display back on when a trusted face appears in
 	// front of the locked screen. The session stays locked.
 	WakeOnTrusted bool `json:"wake_on_trusted"`
+	// AutoUnlockOnTrusted asks a remote desktop agent to execute its local,
+	// explicitly configured unlock integration. It is intentionally disabled by
+	// default and only valid for agent sources.
+	AutoUnlockOnTrusted bool `json:"auto_unlock_on_trusted"`
 	// WakeDelaySeconds is how long a trusted face must stay in view before
 	// the display is woken.
 	WakeDelaySeconds int `json:"wake_delay_seconds"`
@@ -295,8 +302,14 @@ func (s Settings) Validate() error {
 		if normalized.WakeOnTrusted || normalized.RequireEyesOpen {
 			return errors.New("[FACE-4204] 远程桌面仅支持手动点亮，请关闭自动点亮和依赖本机空闲状态的闭眼判定")
 		}
+		if normalized.AutoUnlockOnTrusted && (!normalized.PersonDetection || !normalized.PersonReid) {
+			return errors.New("自动解锁必须同时启用人体检测和外貌一致性")
+		}
 		_, _, err := desktop.Parse(normalized.Source)
 		return err
+	}
+	if normalized.AutoUnlockOnTrusted {
+		return errors.New("自动解锁仅支持由桌面 Agent 执行的远程视频源")
 	}
 	_, err := DefaultSourceFactory(normalized.Source)
 	return err
@@ -595,6 +608,19 @@ func (m *Manager) controls(s Settings) (screenlock.Locker, screenlock.Waker, err
 	return c, c, nil
 }
 
+// unlockControl resolves only the remote agent unlock capability. Local
+// server-side desktop controls never receive unlock requests.
+func (m *Manager) unlockControl(s Settings) (interface{ Unlock(context.Context) error }, error) {
+	if SourceKindOf(s.Source) != SourceKindAgent {
+		return nil, nil
+	}
+	c, _, err := m.agents.Resolve(s.Source)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (m *Manager) Locked(ctx context.Context) (bool, bool) {
 	locker, _, err := m.controls(m.Settings())
 	if err != nil || locker == nil {
@@ -836,6 +862,7 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 	settings.ReidThreshold = st.GetSettingFloat(ctx, SettingReidThreshold,
 		settings.ReidThreshold)
 	settings.WakeOnTrusted = st.GetSettingBool(ctx, SettingWakeOnTrusted, settings.WakeOnTrusted)
+	settings.AutoUnlockOnTrusted = st.GetSettingBool(ctx, SettingAutoUnlockOnTrusted, settings.AutoUnlockOnTrusted)
 	settings.WakeDelaySeconds = int(st.GetSettingFloat(ctx, SettingWakeDelay,
 		float64(settings.WakeDelaySeconds)))
 	settings.WakeCooldownSeconds = int(st.GetSettingFloat(ctx, SettingWakeCooldown,
@@ -855,24 +882,25 @@ func LoadSettings(ctx context.Context, st *store.Store) Settings {
 // SaveSettings persists the guard configuration.
 func SaveSettings(ctx context.Context, st *store.Store, settings Settings) error {
 	return st.UpdateSettings(ctx, store.Settings{
-		settingCamera:             settings.capture,
-		SettingEnabled:            settings.Enabled,
-		SettingSource:             settings.Source,
-		SettingLockAfter:          float64(settings.LockAfterSeconds),
-		SettingCooldown:           float64(settings.CooldownSeconds),
-		SettingTrigger:            settings.Trigger,
-		SettingTrustMode:          settings.TrustMode,
-		SettingRequireEyesOpen:    settings.RequireEyesOpen,
-		SettingEyesIdleSeconds:    float64(settings.EyesIdleSeconds),
-		SettingEyesConfirmSeconds: float64(settings.EyesConfirmSeconds),
-		SettingPresentMultiplier:  settings.PresentMultiplier,
-		SettingTrustedGrace:       float64(settings.TrustedGraceSeconds),
-		SettingPersonDetection:    settings.PersonDetection,
-		SettingPersonReid:         settings.PersonReid,
-		SettingReidThreshold:      settings.ReidThreshold,
-		SettingWakeOnTrusted:      settings.WakeOnTrusted,
-		SettingWakeDelay:          float64(settings.WakeDelaySeconds),
-		SettingWakeCooldown:       float64(settings.WakeCooldownSeconds),
+		settingCamera:              settings.capture,
+		SettingEnabled:             settings.Enabled,
+		SettingSource:              settings.Source,
+		SettingLockAfter:           float64(settings.LockAfterSeconds),
+		SettingCooldown:            float64(settings.CooldownSeconds),
+		SettingTrigger:             settings.Trigger,
+		SettingTrustMode:           settings.TrustMode,
+		SettingRequireEyesOpen:     settings.RequireEyesOpen,
+		SettingEyesIdleSeconds:     float64(settings.EyesIdleSeconds),
+		SettingEyesConfirmSeconds:  float64(settings.EyesConfirmSeconds),
+		SettingPresentMultiplier:   settings.PresentMultiplier,
+		SettingTrustedGrace:        float64(settings.TrustedGraceSeconds),
+		SettingPersonDetection:     settings.PersonDetection,
+		SettingPersonReid:          settings.PersonReid,
+		SettingReidThreshold:       settings.ReidThreshold,
+		SettingWakeOnTrusted:       settings.WakeOnTrusted,
+		SettingAutoUnlockOnTrusted: settings.AutoUnlockOnTrusted,
+		SettingWakeDelay:           float64(settings.WakeDelaySeconds),
+		SettingWakeCooldown:        float64(settings.WakeCooldownSeconds),
 		// JSON round-trips through []any, so store the ids as a plain list
 		SettingTrustedEmployees: settings.TrustedEmployeeIDs,
 	})
@@ -938,13 +966,17 @@ type run struct {
 	lastWakeAttemptAt time.Time
 	// wake state: one wake per lock episode, debounced by the trusted-face
 	// streak so a photo or a passer-by does not light the screen
-	wakeStreakSince time.Time
-	wokenSinceLock  bool
-	lastLockProbeAt time.Time
-	lockedState     bool
-	lockedKnown     bool
-	lastError       string
-	tracker         tracker
+	wakeStreakSince     time.Time
+	wokenSinceLock      bool
+	unlockStreakSince   time.Time
+	unlockedSinceLock   bool
+	lastUnlockAt        time.Time
+	lastUnlockAttemptAt time.Time
+	lastLockProbeAt     time.Time
+	lockedState         bool
+	lockedKnown         bool
+	lastError           string
+	tracker             tracker
 	// frames is the recent-frame ring buffer shared with face login and the
 	// camera preview; it lets the server serve the camera while the guard is
 	// the only process allowed to hold the device.
@@ -1113,6 +1145,7 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	r.mu.Unlock()
 
 	r.maybeWake(ctx, verdict, settings, now, frame)
+	r.maybeUnlock(ctx, verdict, settings, now, frame)
 
 	if !result.Lock {
 		return
@@ -1148,6 +1181,8 @@ func (r *run) analyzeOnce(ctx context.Context) {
 	// a fresh lock starts a new wake episode; the guard knows the screen is
 	// locked even when the platform has no cheap probe
 	r.wokenSinceLock = false
+	r.unlockedSinceLock = false
+	r.unlockStreakSince = time.Time{}
 	r.lastLockProbeAt = now
 	r.lockedState = true
 	r.lockedKnown = true

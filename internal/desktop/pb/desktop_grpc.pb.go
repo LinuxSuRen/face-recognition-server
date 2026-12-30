@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v6.31.1
-// source: api/v1/desktop.proto
+// source: desktop.proto
 
 package pb
 
@@ -22,6 +22,7 @@ const (
 	Desktop_Capabilities_FullMethodName = "/desktop.v1.Desktop/Capabilities"
 	Desktop_Lock_FullMethodName         = "/desktop.v1.Desktop/Lock"
 	Desktop_Wake_FullMethodName         = "/desktop.v1.Desktop/Wake"
+	Desktop_Unlock_FullMethodName       = "/desktop.v1.Desktop/Unlock"
 	Desktop_Locked_FullMethodName       = "/desktop.v1.Desktop/Locked"
 	Desktop_Screenshot_FullMethodName   = "/desktop.v1.Desktop/Screenshot"
 	Desktop_Cameras_FullMethodName      = "/desktop.v1.Desktop/Cameras"
@@ -35,6 +36,7 @@ type DesktopClient interface {
 	Capabilities(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Features, error)
 	Lock(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Empty, error)
 	Wake(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Empty, error)
+	Unlock(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Empty, error)
 	Locked(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*State, error)
 	Screenshot(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Image, error)
 	Cameras(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Devices, error)
@@ -73,6 +75,16 @@ func (c *desktopClient) Wake(ctx context.Context, in *Empty, opts ...grpc.CallOp
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Empty)
 	err := c.cc.Invoke(ctx, Desktop_Wake_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *desktopClient) Unlock(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, Desktop_Unlock_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +147,7 @@ type DesktopServer interface {
 	Capabilities(context.Context, *Empty) (*Features, error)
 	Lock(context.Context, *Empty) (*Empty, error)
 	Wake(context.Context, *Empty) (*Empty, error)
+	Unlock(context.Context, *Empty) (*Empty, error)
 	Locked(context.Context, *Empty) (*State, error)
 	Screenshot(context.Context, *Empty) (*Image, error)
 	Cameras(context.Context, *Empty) (*Devices, error)
@@ -157,6 +170,9 @@ func (UnimplementedDesktopServer) Lock(context.Context, *Empty) (*Empty, error) 
 }
 func (UnimplementedDesktopServer) Wake(context.Context, *Empty) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method Wake not implemented")
+}
+func (UnimplementedDesktopServer) Unlock(context.Context, *Empty) (*Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method Unlock not implemented")
 }
 func (UnimplementedDesktopServer) Locked(context.Context, *Empty) (*State, error) {
 	return nil, status.Error(codes.Unimplemented, "method Locked not implemented")
@@ -241,6 +257,24 @@ func _Desktop_Wake_Handler(srv interface{}, ctx context.Context, dec func(interf
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DesktopServer).Wake(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Desktop_Unlock_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DesktopServer).Unlock(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Desktop_Unlock_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DesktopServer).Unlock(ctx, req.(*Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -330,6 +364,10 @@ var Desktop_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Desktop_Wake_Handler,
 		},
 		{
+			MethodName: "Unlock",
+			Handler:    _Desktop_Unlock_Handler,
+		},
+		{
 			MethodName: "Locked",
 			Handler:    _Desktop_Locked_Handler,
 		},
@@ -349,5 +387,5 @@ var Desktop_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
-	Metadata: "api/v1/desktop.proto",
+	Metadata: "desktop.proto",
 }

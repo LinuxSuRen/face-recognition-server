@@ -1,0 +1,26 @@
+syntax="proto3";
+package desktop.v1;
+option go_package="github.com/LinuxSuRen/face-recognition-server/internal/desktop/pb";
+service Desktop {
+ rpc Capabilities(Empty) returns (Features);
+ rpc Lock(Empty) returns (Empty);
+ rpc Wake(Empty) returns (Empty);
+ rpc Unlock(Empty) returns (Empty);
+ rpc Locked(Empty) returns (State);
+ rpc Screenshot(Empty) returns (Image);
+ rpc Cameras(Empty) returns (Devices);
+ rpc Stream(Camera) returns (stream Image);
+}
+message Empty {}
+message Features { repeated string available=1; }
+message State { bool locked=1; }
+message Image { bytes jpeg=1; int64 unix_millis=2; }
+message Camera { string id=1; }
+message Devices { repeated Camera cameras=1; }
+// Transport: mTLS required on every connection. No client supplied commands.
+// JPEG <= 8 MiB. Camera IDs opaque, from Cameras. Context cancellation stops stream.
+// available: lock,wake,unlock,locked,screenshot,camera. PermissionDenied for disabled features,
+// Unimplemented for unsupported, Unavailable for OS failure, NotFound for missing camera.
+// Face: agent://alias/<escaped id> selects both camera and target for controls.
+// Never fall back to local controls on a remote failure. Wake is explicit, not unlock.
+// MCP stdio proxies this service as another authenticated client.

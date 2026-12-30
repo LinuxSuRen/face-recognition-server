@@ -164,6 +164,15 @@ func (c *Client) Wake(ctx context.Context, _ bool) error {
 	return c.failure("wake", err)
 }
 
+// Unlock asks the desktop agent to execute its explicitly configured local
+// unlock integration. The server never receives or handles desktop secrets.
+func (c *Client) Unlock(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := c.rpc.Unlock(ctx, &pb.Empty{})
+	return c.failure("unlock", err)
+}
+
 // Stream closes the channel on failure so the guard's reconnect loop can retry.
 func (c *Client) Stream(ctx context.Context, id string) (<-chan []byte, error) {
 	ctx, cancel := context.WithCancel(ctx)

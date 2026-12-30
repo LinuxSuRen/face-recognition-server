@@ -71,6 +71,7 @@ type guardConfigurationPayload struct {
 	TrustMode           *string  `json:"trust_mode"`
 	TrustedEmployees    *[]int64 `json:"trusted_employee_ids"`
 	WakeOnTrusted       *bool    `json:"wake_on_trusted"`
+	AutoUnlockOnTrusted *bool    `json:"auto_unlock_on_trusted"`
 	RequireEyesOpen     *bool    `json:"require_eyes_open"`
 	EyesIdleSeconds     *int     `json:"eyes_idle_seconds"`
 	EyesConfirmSeconds  *int     `json:"eyes_confirm_seconds"`
@@ -134,6 +135,9 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	if body.WakeOnTrusted != nil {
 		settings.WakeOnTrusted = *body.WakeOnTrusted
+	}
+	if body.AutoUnlockOnTrusted != nil {
+		settings.AutoUnlockOnTrusted = *body.AutoUnlockOnTrusted
 	}
 	if body.RequireEyesOpen != nil {
 		settings.RequireEyesOpen = *body.RequireEyesOpen
@@ -250,6 +254,7 @@ func (api *guardAPI) updateConfiguration(w http.ResponseWriter, r *http.Request)
 		"trust_mode", settings.TrustMode,
 		"trusted_employees", len(settings.TrustedEmployeeIDs),
 		"wake_on_trusted", settings.WakeOnTrusted,
+		"auto_unlock_on_trusted", settings.AutoUnlockOnTrusted,
 		"wake_delay_seconds", settings.WakeDelaySeconds,
 		"wake_cooldown_seconds", settings.WakeCooldownSeconds,
 		"require_eyes_open", settings.RequireEyesOpen,

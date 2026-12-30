@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        v6.31.1
-// source: api/v1/desktop.proto
+// source: desktop.proto
 
 package pb
 
@@ -29,7 +29,7 @@ type Empty struct {
 
 func (x *Empty) Reset() {
 	*x = Empty{}
-	mi := &file_api_v1_desktop_proto_msgTypes[0]
+	mi := &file_desktop_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -41,7 +41,7 @@ func (x *Empty) String() string {
 func (*Empty) ProtoMessage() {}
 
 func (x *Empty) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[0]
+	mi := &file_desktop_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54,7 +54,7 @@ func (x *Empty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Empty.ProtoReflect.Descriptor instead.
 func (*Empty) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{0}
+	return file_desktop_proto_rawDescGZIP(), []int{0}
 }
 
 type Features struct {
@@ -66,7 +66,7 @@ type Features struct {
 
 func (x *Features) Reset() {
 	*x = Features{}
-	mi := &file_api_v1_desktop_proto_msgTypes[1]
+	mi := &file_desktop_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -78,7 +78,7 @@ func (x *Features) String() string {
 func (*Features) ProtoMessage() {}
 
 func (x *Features) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[1]
+	mi := &file_desktop_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -91,7 +91,7 @@ func (x *Features) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Features.ProtoReflect.Descriptor instead.
 func (*Features) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{1}
+	return file_desktop_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *Features) GetAvailable() []string {
@@ -110,7 +110,7 @@ type State struct {
 
 func (x *State) Reset() {
 	*x = State{}
-	mi := &file_api_v1_desktop_proto_msgTypes[2]
+	mi := &file_desktop_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -122,7 +122,7 @@ func (x *State) String() string {
 func (*State) ProtoMessage() {}
 
 func (x *State) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[2]
+	mi := &file_desktop_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -135,7 +135,7 @@ func (x *State) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use State.ProtoReflect.Descriptor instead.
 func (*State) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{2}
+	return file_desktop_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *State) GetLocked() bool {
@@ -155,7 +155,7 @@ type Image struct {
 
 func (x *Image) Reset() {
 	*x = Image{}
-	mi := &file_api_v1_desktop_proto_msgTypes[3]
+	mi := &file_desktop_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -167,7 +167,7 @@ func (x *Image) String() string {
 func (*Image) ProtoMessage() {}
 
 func (x *Image) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[3]
+	mi := &file_desktop_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -180,7 +180,7 @@ func (x *Image) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Image.ProtoReflect.Descriptor instead.
 func (*Image) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{3}
+	return file_desktop_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Image) GetJpeg() []byte {
@@ -206,7 +206,7 @@ type Camera struct {
 
 func (x *Camera) Reset() {
 	*x = Camera{}
-	mi := &file_api_v1_desktop_proto_msgTypes[4]
+	mi := &file_desktop_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -218,7 +218,7 @@ func (x *Camera) String() string {
 func (*Camera) ProtoMessage() {}
 
 func (x *Camera) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[4]
+	mi := &file_desktop_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -231,7 +231,7 @@ func (x *Camera) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Camera.ProtoReflect.Descriptor instead.
 func (*Camera) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{4}
+	return file_desktop_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Camera) GetId() string {
@@ -250,7 +250,7 @@ type Devices struct {
 
 func (x *Devices) Reset() {
 	*x = Devices{}
-	mi := &file_api_v1_desktop_proto_msgTypes[5]
+	mi := &file_desktop_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -262,7 +262,7 @@ func (x *Devices) String() string {
 func (*Devices) ProtoMessage() {}
 
 func (x *Devices) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_desktop_proto_msgTypes[5]
+	mi := &file_desktop_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -275,7 +275,7 @@ func (x *Devices) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Devices.ProtoReflect.Descriptor instead.
 func (*Devices) Descriptor() ([]byte, []int) {
-	return file_api_v1_desktop_proto_rawDescGZIP(), []int{5}
+	return file_desktop_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Devices) GetCameras() []*Camera {
@@ -285,11 +285,11 @@ func (x *Devices) GetCameras() []*Camera {
 	return nil
 }
 
-var File_api_v1_desktop_proto protoreflect.FileDescriptor
+var File_desktop_proto protoreflect.FileDescriptor
 
-const file_api_v1_desktop_proto_rawDesc = "" +
+const file_desktop_proto_rawDesc = "" +
 	"\n" +
-	"\x14api/v1/desktop.proto\x12\n" +
+	"\rdesktop.proto\x12\n" +
 	"desktop.v1\"\a\n" +
 	"\x05Empty\"(\n" +
 	"\bFeatures\x12\x1c\n" +
@@ -303,31 +303,32 @@ const file_api_v1_desktop_proto_rawDesc = "" +
 	"\x06Camera\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"7\n" +
 	"\aDevices\x12,\n" +
-	"\acameras\x18\x01 \x03(\v2\x12.desktop.v1.CameraR\acameras2\xe8\x02\n" +
+	"\acameras\x18\x01 \x03(\v2\x12.desktop.v1.CameraR\acameras2\x98\x03\n" +
 	"\aDesktop\x127\n" +
 	"\fCapabilities\x12\x11.desktop.v1.Empty\x1a\x14.desktop.v1.Features\x12,\n" +
 	"\x04Lock\x12\x11.desktop.v1.Empty\x1a\x11.desktop.v1.Empty\x12,\n" +
 	"\x04Wake\x12\x11.desktop.v1.Empty\x1a\x11.desktop.v1.Empty\x12.\n" +
+	"\x06Unlock\x12\x11.desktop.v1.Empty\x1a\x11.desktop.v1.Empty\x12.\n" +
 	"\x06Locked\x12\x11.desktop.v1.Empty\x1a\x11.desktop.v1.State\x122\n" +
 	"\n" +
 	"Screenshot\x12\x11.desktop.v1.Empty\x1a\x11.desktop.v1.Image\x121\n" +
 	"\aCameras\x12\x11.desktop.v1.Empty\x1a\x13.desktop.v1.Devices\x121\n" +
-	"\x06Stream\x12\x12.desktop.v1.Camera\x1a\x11.desktop.v1.Image0\x01B/Z-github.com/linuxsuren/desktop-agent/api/v1;pbb\x06proto3"
+	"\x06Stream\x12\x12.desktop.v1.Camera\x1a\x11.desktop.v1.Image0\x01BCZAgithub.com/LinuxSuRen/face-recognition-server/internal/desktop/pbb\x06proto3"
 
 var (
-	file_api_v1_desktop_proto_rawDescOnce sync.Once
-	file_api_v1_desktop_proto_rawDescData []byte
+	file_desktop_proto_rawDescOnce sync.Once
+	file_desktop_proto_rawDescData []byte
 )
 
-func file_api_v1_desktop_proto_rawDescGZIP() []byte {
-	file_api_v1_desktop_proto_rawDescOnce.Do(func() {
-		file_api_v1_desktop_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_api_v1_desktop_proto_rawDesc), len(file_api_v1_desktop_proto_rawDesc)))
+func file_desktop_proto_rawDescGZIP() []byte {
+	file_desktop_proto_rawDescOnce.Do(func() {
+		file_desktop_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_desktop_proto_rawDesc), len(file_desktop_proto_rawDesc)))
 	})
-	return file_api_v1_desktop_proto_rawDescData
+	return file_desktop_proto_rawDescData
 }
 
-var file_api_v1_desktop_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
-var file_api_v1_desktop_proto_goTypes = []any{
+var file_desktop_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_desktop_proto_goTypes = []any{
 	(*Empty)(nil),    // 0: desktop.v1.Empty
 	(*Features)(nil), // 1: desktop.v1.Features
 	(*State)(nil),    // 2: desktop.v1.State
@@ -335,49 +336,51 @@ var file_api_v1_desktop_proto_goTypes = []any{
 	(*Camera)(nil),   // 4: desktop.v1.Camera
 	(*Devices)(nil),  // 5: desktop.v1.Devices
 }
-var file_api_v1_desktop_proto_depIdxs = []int32{
+var file_desktop_proto_depIdxs = []int32{
 	4, // 0: desktop.v1.Devices.cameras:type_name -> desktop.v1.Camera
 	0, // 1: desktop.v1.Desktop.Capabilities:input_type -> desktop.v1.Empty
 	0, // 2: desktop.v1.Desktop.Lock:input_type -> desktop.v1.Empty
 	0, // 3: desktop.v1.Desktop.Wake:input_type -> desktop.v1.Empty
-	0, // 4: desktop.v1.Desktop.Locked:input_type -> desktop.v1.Empty
-	0, // 5: desktop.v1.Desktop.Screenshot:input_type -> desktop.v1.Empty
-	0, // 6: desktop.v1.Desktop.Cameras:input_type -> desktop.v1.Empty
-	4, // 7: desktop.v1.Desktop.Stream:input_type -> desktop.v1.Camera
-	1, // 8: desktop.v1.Desktop.Capabilities:output_type -> desktop.v1.Features
-	0, // 9: desktop.v1.Desktop.Lock:output_type -> desktop.v1.Empty
-	0, // 10: desktop.v1.Desktop.Wake:output_type -> desktop.v1.Empty
-	2, // 11: desktop.v1.Desktop.Locked:output_type -> desktop.v1.State
-	3, // 12: desktop.v1.Desktop.Screenshot:output_type -> desktop.v1.Image
-	5, // 13: desktop.v1.Desktop.Cameras:output_type -> desktop.v1.Devices
-	3, // 14: desktop.v1.Desktop.Stream:output_type -> desktop.v1.Image
-	8, // [8:15] is the sub-list for method output_type
-	1, // [1:8] is the sub-list for method input_type
+	0, // 4: desktop.v1.Desktop.Unlock:input_type -> desktop.v1.Empty
+	0, // 5: desktop.v1.Desktop.Locked:input_type -> desktop.v1.Empty
+	0, // 6: desktop.v1.Desktop.Screenshot:input_type -> desktop.v1.Empty
+	0, // 7: desktop.v1.Desktop.Cameras:input_type -> desktop.v1.Empty
+	4, // 8: desktop.v1.Desktop.Stream:input_type -> desktop.v1.Camera
+	1, // 9: desktop.v1.Desktop.Capabilities:output_type -> desktop.v1.Features
+	0, // 10: desktop.v1.Desktop.Lock:output_type -> desktop.v1.Empty
+	0, // 11: desktop.v1.Desktop.Wake:output_type -> desktop.v1.Empty
+	0, // 12: desktop.v1.Desktop.Unlock:output_type -> desktop.v1.Empty
+	2, // 13: desktop.v1.Desktop.Locked:output_type -> desktop.v1.State
+	3, // 14: desktop.v1.Desktop.Screenshot:output_type -> desktop.v1.Image
+	5, // 15: desktop.v1.Desktop.Cameras:output_type -> desktop.v1.Devices
+	3, // 16: desktop.v1.Desktop.Stream:output_type -> desktop.v1.Image
+	9, // [9:17] is the sub-list for method output_type
+	1, // [1:9] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
 }
 
-func init() { file_api_v1_desktop_proto_init() }
-func file_api_v1_desktop_proto_init() {
-	if File_api_v1_desktop_proto != nil {
+func init() { file_desktop_proto_init() }
+func file_desktop_proto_init() {
+	if File_desktop_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_v1_desktop_proto_rawDesc), len(file_api_v1_desktop_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_desktop_proto_rawDesc), len(file_desktop_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_api_v1_desktop_proto_goTypes,
-		DependencyIndexes: file_api_v1_desktop_proto_depIdxs,
-		MessageInfos:      file_api_v1_desktop_proto_msgTypes,
+		GoTypes:           file_desktop_proto_goTypes,
+		DependencyIndexes: file_desktop_proto_depIdxs,
+		MessageInfos:      file_desktop_proto_msgTypes,
 	}.Build()
-	File_api_v1_desktop_proto = out.File
-	file_api_v1_desktop_proto_goTypes = nil
-	file_api_v1_desktop_proto_depIdxs = nil
+	File_desktop_proto = out.File
+	file_desktop_proto_goTypes = nil
+	file_desktop_proto_depIdxs = nil
 }

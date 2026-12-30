@@ -56,7 +56,7 @@ func (c *Client) discover(ctx context.Context, alias string) ([]string, Diagnost
 	defer cancel()
 	features, err := c.rpc.Capabilities(ctx, &pb.Empty{})
 	if err == nil {
-		for _, name := range []string{"lock", "locked", "wake", "camera", "screenshot"} {
+		for _, name := range []string{"lock", "locked", "wake", "unlock", "camera", "screenshot"} {
 			if slices.Contains(features.GetAvailable(), name) {
 				d.Capabilities = append(d.Capabilities, name)
 			}
