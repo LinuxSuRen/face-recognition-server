@@ -26,11 +26,11 @@
 2. 电脑安装 FFmpeg，授予必要的摄像头和桌面操作权限。在自己的桌面会话中执行：
 
    ```sh
-   desktop-agent register --server https://face.example.org:9444 --name '办公电脑' --allow camera,lock,locked,wake
+   desktop-agent register --server https://face.example.org:9444 --name '办公电脑' --allow camera,lock,locked,wake,unlock
    desktop-agent start
    ```
 
-   按提示粘贴令牌，不要把它写进参数或脚本。终端可能回显，避免录屏或共享窗口。私钥在本机生成，设备身份保存在操作系统用户配置目录下的 `desktop-agent/fleet.json`，不同设备不要复制同一份。自定义路径时，所有命令都使用相同的 `--config PATH`。未传 `--allow` 时只允许锁屏和查询锁定状态。`camera` 允许按策略采集，`wake` 仅点亮，不解锁。Face 无法扩大本机授权。
+   按提示粘贴令牌，不要把它写进参数或脚本。终端可能回显，避免录屏或共享窗口。私钥在本机生成，设备身份保存在操作系统用户配置目录下的 `desktop-agent/fleet.json`，不同设备不要复制同一份。自定义路径时，所有命令都使用相同的 `--config PATH`。未传 `--allow` 时只允许锁屏和查询锁定状态。`camera` 允许按策略采集，`wake` 仅点亮，不解锁。`unlock` 仅在 Agent 本机显式配置 `DESKTOP_AGENT_UNLOCK_COMMAND` 且授权该能力时可用。Face 无法扩大本机授权。
 3. 刷新设备列表，确认摄像头、在线状态和本机授权。打开「守护策略」，选择摄像头并启用。首次使用建议先设置较长延迟。新设备默认不拍摄。每个人可重复上述步骤添加自己的其他电脑。
 4. 可选：确认前台正常工作后执行 `desktop-agent autostart enable`，下次用户登录时启动。`desktop-agent autostart disable` 只取消自启动，不结束已运行进程。Linux 使用 XDG、macOS 使用 LaunchAgent、Windows 使用当前用户的 Run 项。以操作系统实际支持的权限为准，例如 Wayland 可能不支持点亮。
 

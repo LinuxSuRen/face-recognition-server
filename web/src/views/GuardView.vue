@@ -22,6 +22,7 @@ const form = reactive({
   trust_mode: 'all',
   trusted_employee_ids: [],
   wake_on_trusted: false,
+  auto_unlock_on_trusted: false,
   wake_delay_seconds: 2,
   wake_cooldown_seconds: 30,
   require_eyes_open: false,
@@ -62,7 +63,7 @@ const agentHints = new Map([
   ['tls_error', '安全连接失败。请核对双方证书、信任的证书颁发机构和服务器名称后刷新。'],
   ['offline', '离线或连接超时。请检查网络和远程服务是否运行后刷新。'],
 ])
-const capabilities = {camera: '摄像头', lock: '锁屏', locked: '查询锁屏状态', wake: '点亮屏幕', screenshot: '截屏'}
+const capabilities = {camera: '摄像头', lock: '锁屏', locked: '查询锁屏状态', wake: '点亮屏幕', unlock: '解锁请求', screenshot: '截屏'}
 function capabilityText(agent) {
   return Object.keys(capabilities).filter(key => agent.capabilities?.includes(key)).map(key => capabilities[key]).join('、') || '无'
 }
@@ -184,6 +185,7 @@ function applyStatus(data) {
       trust_mode: data.trust_mode || 'all',
       trusted_employee_ids: [...data.trusted_employee_ids],
       wake_on_trusted: Boolean(data.wake_on_trusted),
+      auto_unlock_on_trusted: Boolean(data.auto_unlock_on_trusted),
       require_eyes_open: Boolean(data.require_eyes_open),
       eyes_idle_seconds: data.eyes_idle_seconds ?? 60,
       eyes_confirm_seconds: data.eyes_confirm_seconds ?? 8,
@@ -271,6 +273,7 @@ async function saveConfiguration() {
       trust_mode: form.trust_mode,
       trusted_employee_ids: form.trusted_employee_ids,
       wake_on_trusted: !remote.value && form.wake_on_trusted,
+      auto_unlock_on_trusted: remote.value && form.auto_unlock_on_trusted,
       require_eyes_open: !remote.value && form.require_eyes_open,
       eyes_idle_seconds: Number(form.eyes_idle_seconds),
       eyes_confirm_seconds: Number(form.eyes_confirm_seconds),
@@ -322,6 +325,8 @@ function eventKindText(kind) {
   if (kind === 'lock_failed') return '锁屏失败'
   if (kind === 'wake') return '已点亮屏幕'
   if (kind === 'wake_failed') return '点亮失败'
+  if (kind === 'unlock') return '已发送解锁请求'
+  if (kind === 'unlock_failed') return '解锁请求失败'
   return '已锁屏'
 }
 
@@ -333,6 +338,8 @@ function eventReasonText(reason) {
       return '画面中没有授信的人'
     case 'wake_on_trusted':
       return '授信人出现'
+    case 'auto_unlock_on_trusted':
+      return '人脸与人体均通过验证'
     case 'no_face':
       return '画面无人'
     default:
@@ -514,6 +521,20 @@ onUnmounted(() => {
         当前平台不支持自动唤醒（Wayland/Windows 无标准接口）；可设置
         <code>FACE_RECOGNITION_WAKE_COMMAND</code> 指定唤醒命令。
       </p>
+      <div class="setting-row" v-if="remote">
+        <div>
+          <strong>人脸与人体验证后自动解锁</strong>
+          <p class="muted">
+            服务端完成活体、人脸和人体外貌一致性验证后，只向远程 Desktop Agent 发送解锁请求；实际解锁动作由 Agent 本机执行。
+            需要在 Agent 所在电脑配置 <code>DESKTOP_AGENT_UNLOCK_COMMAND</code>，并在 Agent 启动参数中允许 <code>unlock</code> 能力。
+          </p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" :checked="form.auto_unlock_on_trusted" :disabled="!remote"
+            @change="form.auto_unlock_on_trusted = $event.target.checked; dirty = true" />
+          <span class="slider"></span>
+        </label>
+      </div>
       <div v-if="localDraft && form.wake_on_trusted" class="field-row">
         <div class="field">
           <label for="guard-wake-delay">唤醒延迟（秒）</label>
